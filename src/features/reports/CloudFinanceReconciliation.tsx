@@ -49,6 +49,9 @@ export function CloudFinanceReconciliation() {
   const [mode, setMode] = React.useState<'customer' | 'supplier'>('customer');
   const [selectedUid, setSelectedUid] = React.useState('');
   const [asOfDate, setAsOfDate] = React.useState(getTodayISO());
+  const [financialYear, setFinancialYear] = React.useState('all');
+  const [dateFrom, setDateFrom] = React.useState('');
+  const [dateTo, setDateTo] = React.useState('');
   const [previewOpen, setPreviewOpen] = React.useState(false);
   const [previewTitle, setPreviewTitle] = React.useState('');
   const [previewFile, setPreviewFile] = React.useState('');
@@ -106,8 +109,11 @@ export function CloudFinanceReconciliation() {
       openingBalances: workspace.openingBalances,
       adjustments: workspace.adjustments,
       asOfDate,
+      financialYear,
+      dateFrom,
+      dateTo,
     }));
-  }, [workspace, asOfDate]);
+  }, [workspace, asOfDate, financialYear, dateFrom, dateTo]);
 
   const supplierLedgers = React.useMemo(() => {
     if (!workspace) return [];
@@ -120,8 +126,11 @@ export function CloudFinanceReconciliation() {
       openingBalances: workspace.openingBalances,
       adjustments: workspace.adjustments,
       asOfDate,
+      financialYear,
+      dateFrom,
+      dateTo,
     }));
-  }, [workspace, asOfDate]);
+  }, [workspace, asOfDate, financialYear, dateFrom, dateTo]);
 
   const ledgers = mode === 'customer' ? customerLedgers : supplierLedgers;
   const selectedLedger = ledgers.find((x) => x.partyUid === selectedUid) ?? null;
@@ -143,7 +152,8 @@ export function CloudFinanceReconciliation() {
   const exportPdf = async () => {
     if (!selectedLedger || !workspace) return;
     try {
-      const bytes = await generatePartyLedgerPdf(selectedLedger, 'Cloud Statement · As of ' + asOfDate, workspace.biz);
+      const period = [financialYear === 'all' ? 'All financial years' : financialYear, dateFrom || 'Start', dateTo || asOfDate].join(' · ');
+      const bytes = await generatePartyLedgerPdf(selectedLedger, 'Cloud Statement · ' + period, workspace.biz);
       setPreviewTitle((mode === 'customer' ? 'Customer' : 'Supplier') + ' Statement — ' + selectedLedger.partyName);
       setPreviewFile(mode + '_cloud_statement_' + selectedLedger.partyName.replace(/[^a-zA-Z0-9_-]/g, '_') + '.pdf');
       setPreviewBytes(bytes);
@@ -156,7 +166,7 @@ export function CloudFinanceReconciliation() {
   const exportCsv = () => {
     if (!selectedLedger) return;
     downloadCsv(
-      mode + '_cloud_statement_' + selectedLedger.partyName.replace(/[^a-zA-Z0-9_-]/g, '_') + '.csv',
+      mode + '_cloud_statement_' + selectedLedger.partyName.replace(/[^a-zA-Z0-9_-]/g, '_') + '_' + (financialYear === 'all' ? 'all_fy' : financialYear) + '.csv',
       ['Date', 'Type', 'Reference', 'Description', 'Debit', 'Credit', 'Running Balance', 'Side'],
       selectedLedger.entries.map((entry) => [entry.date, entry.documentLabel, entry.reference, entry.description, entry.debit, entry.credit, entry.runningBalance, entry.balanceSide]),
     );
@@ -189,10 +199,14 @@ export function CloudFinanceReconciliation() {
         </CardContent>
       </Card>
 
-      <div className="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:items-end">
+      <div className="flex flex-col gap-3 rounded-lg border p-4 sm:flex-row sm:flex-wrap sm:items-end">
         <div className="w-full space-y-1 sm:w-48"><Label>Statement type</Label><SelectNative value={mode} onChange={(e) => setMode(e.target.value as 'customer' | 'supplier')}><option value="customer">Customer</option><option value="supplier">Supplier</option></SelectNative></div>
         <div className="min-w-0 flex-1 space-y-1"><Label>Party</Label><SelectNative value={selectedUid} onChange={(e) => setSelectedUid(e.target.value)}><option value="">Select party</option>{ledgers.map((ledger) => <option key={ledger.partyUid} value={ledger.partyUid}>{ledger.partyName}</option>)}</SelectNative></div>
+        <div className="space-y-1"><Label>Financial year</Label><SelectNative value={financialYear} onChange={(e) => setFinancialYear(e.target.value)}><option value="all">All financial years</option>{Array.from(new Set([...(workspace?.salesInvoices.map(x=>x.financialYear)??[]),...(workspace?.purchaseInvoices.map(x=>x.financialYear)??[]),...(workspace?.payments.map(x=>x.financialYear)??[]),...(workspace?.openingBalances.map(x=>x.financialYear)??[]),...(workspace?.adjustments.map(x=>x.financialYear)??[])].filter(Boolean))).sort().reverse().map(fy=><option key={fy} value={fy}>{fy}</option>)}</SelectNative></div>
+        <div className="space-y-1"><Label>From date</Label><Input type="date" value={dateFrom} max={dateTo || undefined} onChange={(e) => setDateFrom(e.target.value)} /></div>
+        <div className="space-y-1"><Label>To date</Label><Input type="date" value={dateTo} min={dateFrom || undefined} onChange={(e) => setDateTo(e.target.value)} /></div>
         <div className="space-y-1"><Label>Ageing as-of date</Label><Input type="date" value={asOfDate} onChange={(e) => setAsOfDate(e.target.value)} /></div>
+        <Button type="button" variant="ghost" size="sm" onClick={() => { setFinancialYear('all'); setDateFrom(''); setDateTo(''); setAsOfDate(getTodayISO()); }}>Reset filters</Button>
         <div className="flex gap-2"><Button type="button" variant="outline" size="sm" disabled={!selectedLedger} onClick={exportCsv}><Download className="mr-2 h-4 w-4" />CSV</Button><Button type="button" size="sm" disabled={!selectedLedger} onClick={() => void exportPdf()}><FileText className="mr-2 h-4 w-4" />Statement PDF</Button></div>
       </div>
 
@@ -205,7 +219,7 @@ export function CloudFinanceReconciliation() {
             <Card><CardContent className="p-3"><p className="text-xs text-muted-foreground">Available advance</p><p className="font-mono text-sm font-semibold">{formatINR(selectedLedger.unallocatedAdvance)}</p></CardContent></Card>
           </div>
           <Card>
-            <CardHeader className="pb-2"><CardTitle className="text-sm">Statement entries · {selectedLedger.partyName}</CardTitle></CardHeader>
+            <CardHeader className="pb-2"><CardTitle className="text-sm">Statement entries · {selectedLedger.partyName}</CardTitle><p className="text-xs text-muted-foreground">{financialYear === 'all' ? 'All financial years' : financialYear} · {dateFrom || 'Beginning'} to {dateTo || asOfDate}</p></CardHeader>
             <CardContent className="overflow-x-auto p-0">
               <Table><TableHeader><TableRow><TableHead className="pl-4">Date</TableHead><TableHead>Type</TableHead><TableHead>Reference</TableHead><TableHead>Description</TableHead><TableHead className="text-right">Debit</TableHead><TableHead className="text-right">Credit</TableHead><TableHead className="pr-4 text-right">Balance</TableHead></TableRow></TableHeader>
                 <TableBody>
