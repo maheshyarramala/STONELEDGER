@@ -77,7 +77,7 @@ export async function saveCloudLorryHire(input:SaveCloudLorryHireInput):Promise<
   ops.push({action:"create",table:"documentRelations",uid:relation.uid,record:relation as DocumentRelation & Record<string,unknown>,expectedRevision:0});
   ops.push({action:"create",table:"auditLogs",uid:uid("audit"),record:{...audit(trip!.uid,"update","Linked Lorry Hire Voucher "+voucherNumber+"; trip freight and expenses updated.")},expectedRevision:0});
  }
- const nextSeq:DocumentSequence & {uid:string}={...(seqRow?.record??{key:sequenceKey,prefix:"SL-LHV",padding:4,includeFY:true,separator:"/",currentValue:0}),uid:sequenceKey,key:sequenceKey,currentValue:sequenceValue,updatedAt:now};
+ const nextSeq:DocumentSequence & {uid:string}={...(seqRow?.record??{key:sequenceKey,documentType:"lorry_hire_voucher",financialYear,prefix:"SL-LHV",padding:4,includeFY:true,separator:"/",currentValue:0}),uid:sequenceKey,key:sequenceKey,documentType:"lorry_hire_voucher",financialYear,currentValue:sequenceValue,updatedAt:now};
  if(seqRow)ops.push({action:"update",table:"documentSequences",uid:seqRow.uid,record:nextSeq as DocumentSequence & {uid:string} & Record<string,unknown>,expectedRevision:seqRow.revision});
  else ops.push({action:"create",table:"documentSequences",uid:sequenceKey,record:nextSeq as DocumentSequence & {uid:string} & Record<string,unknown>,expectedRevision:0});
  await applyCloudBatch(ops);
