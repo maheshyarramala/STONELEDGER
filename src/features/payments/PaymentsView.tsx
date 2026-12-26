@@ -553,7 +553,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     for (const o of openingBalances) allEntries.push({date:o.effectiveDate,type:'Opening Balance',reference:o.financialYear,description:o.sourceDescription,debit:o.balanceType==='dr'?o.amount:0,credit:o.balanceType==='cr'?o.amount:0,status:'active'});
     for (const h of hires) allEntries.push({date:h.hireDate,type:'Lorry Hire',reference:h.voucherNumber,description:h.vehicleNumberSnapshot+' · '+h.originLocation+' to '+h.destinationLocation,debit:h.grandTotalPayable??h.totalPayableBeforeTax,credit:0,status:h.paymentStatus});
     for (const p of payments) {
-      const allocated=(p.allocations??[]).filter(a=>a.targetType==='lorry_hire').reduce((sum,a)=>sum+a.allocatedAmount,0);
+      const allocated=(p.allocations??[]).filter((a: NonNullable<PaymentRecord['allocations']>[number])=>a.targetType==='lorry_hire').reduce((sum: number,a: NonNullable<PaymentRecord['allocations']>[number])=>sum+a.allocatedAmount,0);
       if(allocated>0) allEntries.push({date:p.paymentDate,type:'Transporter Payout',reference:p.referenceNumber,description:p.mode+' · '+(p.bankOrUpiRef??''),debit:0,credit:allocated,status:'posted'});
     }
     for (const a of advances) if(a.originalAmount>0) allEntries.push({date:a.advanceDate,type:'Transport Advance',reference:a.advanceNumber,description:'Advance issued; available '+a.availableBalance.toFixed(2),debit:0,credit:a.originalAmount,status:a.status});
