@@ -162,4 +162,22 @@ describe("cloud invoice reconciliation", () => {
       payments: [], advanceAllocations: [allocation], advances: [advance],
     }).some((issue) => issue.id.startsWith("advance-orphan:"))).toBe(true);
   });
+
+  it("flags active transporter payout allocations with missing or inactive source payments", () => {
+    const missingSource = {uid:"pa-missing-source",paymentUid:"missing-payment",paymentRefNumber:"TPV-M",targetType:"lorry_hire",targetUid:"lh-3",partyType:"transporter",partyUid:"tr-1",allocatedAmount:100,status:"active"} as any;
+    const reversedSource = {uid:"pa-reversed-source",paymentUid:"pay-reversed",paymentRefNumber:"TPV-R",targetType:"lorry_hire",targetUid:"lh-3",partyType:"transporter",partyUid:"tr-1",allocatedAmount:100,status:"active"} as any;
+    const reversedPayment = {uid:"pay-reversed",referenceNumber:"TPV-R",status:"reversed",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-1"} as PaymentRecord;
+    const issues = reconcileCloudTransporterSettlements({lorryHires:[],payments:[reversedPayment],paymentAllocations:[missingSource,reversedSource],advances:[],advanceAllocations:[]});
+    expect(issues.some(x=>x.id==="transporter-payout-source:pa-missing-source")).toBe(true);
+    expect(issues.some(x=>x.id==="transporter-payout-source:pa-reversed-source")).toBe(true);
+  });
+
+  it("flags active transporter advance allocations with missing sources and invalid amounts", () => {
+    const missing = {uid:"aa-missing-source",advanceUid:"missing-advance",advanceNumber:"ADV-M",targetType:"lorry_hire",targetUid:"lh-4",partyType:"transporter",partyUid:"tr-1",allocatedAmount:100,status:"active"} as any;
+    const invalid = {uid:"aa-invalid-amount",advanceUid:"adv-valid",advanceNumber:"ADV-V",targetType:"lorry_hire",targetUid:"lh-4",partyType:"transporter",partyUid:"tr-1",allocatedAmount:0,status:"active"} as any;
+    const advance = {uid:"adv-valid",advanceNumber:"ADV-V",status:"open",partyType:"transporter",direction:"paid",partyUid:"tr-1",originalAmount:100,adjustedAmount:0,availableBalance:100} as AdvanceRecord;
+    const issues = reconcileCloudTransporterSettlements({lorryHires:[],payments:[],paymentAllocations:[],advances:[advance],advanceAllocations:[missing,invalid]});
+    expect(issues.some(x=>x.id==="transporter-advance-source:aa-missing-source")).toBe(true);
+    expect(issues.some(x=>x.id==="transporter-advance-amount:aa-invalid-amount")).toBe(true);
+  });
 });
