@@ -3,7 +3,7 @@
  * together; revisions prevent stale cross-device updates.
  */
 import type {
-  AuditLogEntry, DocumentRelation, DocumentSequence, DocumentSequenceHistoryEntry,
+  AuditLogEntry, DocumentRelation, DocumentSequence, DocumentSequenceHistoryEntry, Dispatch, Weighment, LorryHireRecord, EwayBillRecord, OrderFulfillment,
   Driver, PurchaseOrder, SalesOrder, Transporter, Trip, TripStatus, Vehicle,
 } from "../db/types";
 import { applyCloudBatch, listAllCloudRecords, type CloudBatchOperation, type CloudRecord } from "./cloudData";
@@ -156,4 +156,33 @@ export async function transitionCloudTrip(
     {action:"create",table:"auditLogs",uid:log.uid,record:{...log},expectedRevision:0},
   ]);
   return updated;
+}
+
+/** Delete only an unreferenced trip; all dependency checks use central cloud records. */
+export async function deleteCloudTrip(current: CloudTrip): Promise<void> {
+  const trip = current.record;
+  const [dispatches,weighments,hires,ewbs,fulfillments,relations] = await Promise.all([
+    listAllCloudRecords<Dispatch>("dispatches"),
+    listAllCloudRecords<Weighment>("weighments"),
+    listAllCloudRecords<LorryHireRecord>("lorryHires"),
+    listAllCloudRecords<EwayBillRecord>("ewayBills"),
+    listAllCloudRecords<OrderFulfillment>("orderFulfillments"),
+    listAllCloudRecords<DocumentRelation>("documentRelations"),
+  ]);
+  if (dispatches.some(x => x.record.tripUid === trip.uid) ||
+      weighments.some(x => x.record.tripUid === trip.uid) ||
+      hires.some(x => x.record.tripUid === trip.uid) ||
+      ewbs.some(x => x.record.tripUid === trip.uid) ||
+      trip.orderFulfillmentSynced ||
+      fulfillments.some(x => x.record.referenceNumber === trip.tripNumber)) {
+    throw new Error("Cannot delete Trip " + trip.tripNumber + " because it has linked dispatches, weighments, lorry hire vouchers, E-Way Bills or order fulfillments. Cancel it instead.");
+  }
+  const related = relations.filter(x => x.record.sourceUid === trip.uid || x.record.targetUid === trip.uid);
+  const log = audit(trip.uid,"delete","Deleted unlinked Trip " + trip.tripNumber);
+  const operations: CloudBatchOperation[] = [
+    {action:"delete",table:"trips",uid:trip.uid,expectedRevision:current.revision},
+    {action:"create",table:"auditLogs",uid:log.uid,record:{...log},expectedRevision:0},
+    ...related.map(row => ({action:"delete" as const,table:"documentRelations" as const,uid:row.uid,expectedRevision:row.revision})),
+  ];
+  await applyCloudBatch(operations);
 }
