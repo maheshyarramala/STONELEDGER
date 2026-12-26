@@ -70,6 +70,18 @@ describe("Lorry Hire settlement calculations", () => {
   expect(reversed.balancePayable).toBe(900);
   expect(reversed.paymentStatus).toBe("partial");
  });
+ it("rejects reversing more transporter advance than was adjusted", () => {
+  const adjusted = applyLorryHireAdvance(hire(), 200);
+  expect(() => reverseLorryHireAdvance(adjusted, 250)).toThrow(/exceeds/i);
+ });
+ it("preserves the payout balance when an advance is reversed after a partial payout", () => {
+  const withAdvance = applyLorryHireAdvance(hire(), 300);
+  const afterPayout = applyLorryHirePayment(withAdvance, 400);
+  const reversedAdvance = reverseLorryHireAdvance(afterPayout, 300);
+  expect(reversedAdvance.advancePaid).toBe(0);
+  expect(reversedAdvance.balancePayable).toBe(800);
+  expect(reversedAdvance.paymentStatus).toBe("partial");
+ });
  it("rejects payout over-allocation and reversal beyond settled payouts", () => {
   expect(() => applyLorryHirePayment(hire(), 1200.02)).toThrow(/exceeds/i);
   expect(() => reverseLorryHirePayment(hire(), 1)).toThrow(/exceeds/i);
