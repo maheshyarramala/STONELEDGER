@@ -120,13 +120,14 @@ export async function issueCloudDeliveryChallan(input: SaveCloudDeliveryChallanI
     listAllCloudRecords<SalesOrder>("salesOrders"), listAllCloudRecords<SalesInvoice>("salesInvoices"),
     listAllCloudRecords<Trip>("trips"), listAllCloudRecords<Dispatch>("dispatches"), listAllCloudRecords<BusinessProfile>("businessProfiles"),
   ]);
-  const so = sos.find(x => x.uid === input.salesOrderUid)?.record;
-  const inv = invoices.find(x => x.uid === input.salesInvoiceUid)?.record;
   const dispatch = dispatches.find(x => x.uid === input.dispatchUid);
+  const so = sos.find(x => x.uid === input.salesOrderUid || (!input.salesOrderUid && x.uid === dispatch?.record.salesOrderUid))?.record;
+  const inv = invoices.find(x => x.uid === input.salesInvoiceUid || (!input.salesInvoiceUid && x.uid === dispatch?.record.salesInvoiceUid))?.record;
   const trip = trips.find(x => x.uid === input.tripUid || (!input.tripUid && x.uid === dispatch?.record.tripUid));
   const profile = profiles.map(x => x.record).find(x => x.isActive);
   if (input.salesOrderUid && !so) throw new Error("Selected sales order was not found in cloud.");
   if (input.salesInvoiceUid && !inv) throw new Error("Selected sales invoice was not found in cloud.");
+  if (inv && (inv.documentKind !== "tax_invoice" || !["finalized","issued","partially_paid","paid"].includes(inv.status))) throw new Error("A Delivery Challan can only link to a finalized, non-cancelled tax invoice.");
   if (input.tripUid && !trip) throw new Error("Selected trip was not found in cloud.");
   if (input.dispatchUid && !dispatch) throw new Error("Selected dispatch was not found in cloud.");
   if (dispatch?.record.deliveryChallanUid) throw new Error("This dispatch already has a linked Delivery Challan.");
