@@ -93,6 +93,25 @@ describe("cloud invoice reconciliation", () => {
     expect(issues.some((issue) => issue.id === "note-orphan:cn-orphan")).toBe(true);
   });
 
+  it("reports collections exceeding a credit-note-adjusted receivable as customer credit", () => {
+    const original = sales({ receivedAmount: 900, balanceDue: 0 });
+    const credit = sales({
+      uid: "cn-credit-balance", invoiceNumber: "CN-CREDIT-BALANCE", documentKind: "credit_note",
+      originalInvoiceUid: original.uid, totalAmount: 200,
+    });
+    const receipt = payment({
+      uid: "receipt-credit-balance", partyType: "customer", partyUid: "cust-1",
+      paymentType: "customer_receipt", amount: 900,
+      allocations: [{ invoiceUid: original.uid, invoiceNumber: original.invoiceNumber, targetType: "sales_invoice", allocatedAmount: 900 }],
+    });
+    const issues = reconcileCloudInvoices({
+      salesInvoices: [original, credit], purchaseInvoices: [], payments: [receipt],
+      advanceAllocations: [], advances: [],
+    });
+    expect(issues.some((issue) => issue.id === "credit-balance-after-note:si-1" && issue.severity === "warning" && issue.amount === 100)).toBe(true);
+    expect(issues.some((issue) => issue.id === "invoice-overpaid:si-1")).toBe(false);
+  });
+
   it("detects stored sales invoice balance drift after adjustment notes", () => {
     const original = sales({ receivedAmount: 600, balanceDue: 200 });
     const credit = sales({
