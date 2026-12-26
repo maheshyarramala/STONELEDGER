@@ -12,7 +12,7 @@ const trip = (overrides: Partial<Trip> = {}): Trip => ({
 const hire = (): LorryHireRecord => ({
  uid: "hire-1", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
  voucherNumber: "SL-LHV/25-26/0001", financialYear: "2025-26", hireDate: "2026-01-01",
- transporterNameSnapshot: "Transporter", vehicleNumberSnapshot: "AP00AA0000", originLocation: "A", destinationLocation: "B",
+ transporterNameSnapshot: "Transporter", driverNameSnapshot: "", vehicleNumberSnapshot: "AP00AA0000", originLocation: "A", destinationLocation: "B",
  quantity: 1, unit: "MT", freightMethod: "per_trip", freightRate: 1000, agreedFreight: 1000,
  loadingCharges: 100, unloadingCharges: 50, waitingCharges: 25, otherExpenses: 25, totalPayableBeforeTax: 1200,
  freightGstApplicable: false, freightGstTreatment: "none", freightGstAmount: 0, grandTotalPayable: 1200,
