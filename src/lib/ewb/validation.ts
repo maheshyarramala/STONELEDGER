@@ -179,6 +179,12 @@ export function validateEwayBillRecord(record: EwayBillRecord): EwbValidationRep
 
   // Value & Tax consistency
   const taxable = roundCurrency(record.taxableValue ?? 0);
+  if (items) {
+    const itemTaxable = roundCurrency(items.reduce((sum, item) => sum + (Number(item.taxableAmount) || 0), 0));
+    if (Math.abs(itemTaxable - taxable) > 0.02) {
+      structuralErrors.push('Goods line taxable total does not match the document taxable value. Review each goods line.');
+    }
+  }
   const cgst = roundCurrency(record.cgstAmount ?? 0);
   const sgst = roundCurrency(record.sgstAmount ?? 0);
   const igst = roundCurrency(record.igstAmount ?? 0);
