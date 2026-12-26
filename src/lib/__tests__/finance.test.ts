@@ -354,6 +354,36 @@ describe('Bundle 6 Financial Calculation Engine', () => {
     expect(supLedger.closingSide).toBe('Cr');
   });
 
+  it('filters customer and supplier statements by financial year and date range', () => {
+    const customerLedger = buildCustomerLedger({
+      customer: makeCustomer(),
+      salesInvoices: [
+        makeSalesInvoice({ uid: 'old_fy', invoiceNumber: 'OLD', financialYear: '2025-26', invoiceDate: '2026-03-20', totalAmount: 5000, balanceDue: 5000 }),
+        makeSalesInvoice({ uid: 'before_range', invoiceNumber: 'BEFORE', invoiceDate: '2026-04-05', totalAmount: 7000, balanceDue: 7000 }),
+        makeSalesInvoice({ uid: 'inside_range', invoiceNumber: 'INSIDE', invoiceDate: '2026-04-20', totalAmount: 9000, balanceDue: 9000 }),
+        makeSalesInvoice({ uid: 'after_range', invoiceNumber: 'AFTER', invoiceDate: '2026-05-02', totalAmount: 11000, balanceDue: 11000 }),
+      ],
+      payments: [], advances: [], advanceAllocations: [], openingBalances: [], adjustments: [],
+      asOfDate: '2026-04-30', financialYear: '2026-27', dateFrom: '2026-04-10', dateTo: '2026-04-30',
+    });
+    expect(customerLedger.entries.map((entry) => entry.reference)).toEqual(['INSIDE']);
+    expect(customerLedger.closingBalance).toBe(9000);
+
+    const supplierLedger = buildSupplierLedger({
+      supplier: makeSupplier(),
+      purchaseInvoices: [
+        makePurchaseInvoice({ uid: 'old_supplier_fy', invoiceNumber: 'OLD-PI', financialYear: '2025-26', invoiceDate: '2026-03-20', totalAmount: 4000, balanceDue: 4000 }),
+        makePurchaseInvoice({ uid: 'inside_supplier_range', invoiceNumber: 'IN-PI', invoiceDate: '2026-04-20', totalAmount: 8000, balanceDue: 8000 }),
+        makePurchaseInvoice({ uid: 'after_supplier_range', invoiceNumber: 'AF-PI', invoiceDate: '2026-05-02', totalAmount: 12000, balanceDue: 12000 }),
+      ],
+      payments: [], advances: [], advanceAllocations: [], openingBalances: [], adjustments: [],
+      asOfDate: '2026-04-30', financialYear: '2026-27', dateFrom: '2026-04-10', dateTo: '2026-04-30',
+    });
+    expect(supplierLedger.entries.map((entry) => entry.reference)).toEqual(['IN-PI (Bill: MILL-01)']);
+    expect(supplierLedger.closingBalance).toBe(8000);
+    expect(supplierLedger.closingSide).toBe('Cr');
+  });
+
   it('deduplicates lorry freight across manual expenses, lorry hires, and trip sheets', () => {
     const lh: LorryHireRecord = {
       uid: 'lh_1',
