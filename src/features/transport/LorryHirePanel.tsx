@@ -157,7 +157,6 @@ export function LorryHirePanel() {
     e.preventDefault();
     try {
       await saveCloudLorryHire({
-        id: editing?.id,
         hireDate,
         tripUid: tripUid || undefined,
         transporterUid: transporterUid || undefined,
