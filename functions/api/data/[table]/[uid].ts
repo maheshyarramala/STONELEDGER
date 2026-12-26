@@ -14,7 +14,7 @@ interface DeleteBody { expectedRevision: number }
 interface RecordRow { record_uid: string; payload_json: string; revision: number; created_at: string; updated_at: string }
 
 function validTarget(table: string, uid: string): boolean {
-  return TABLES.has(table) && /^[A-Za-z0-9_-]{1,128}$/.test(uid);
+  return TABLES.has(table) && /^[A-Za-z0-9._:-]{1,128}$/.test(uid);
 }
 
 export const onRequestGet: PagesFunction<Env> = async ({ request, env, params }) => {

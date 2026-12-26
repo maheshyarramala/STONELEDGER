@@ -16,7 +16,7 @@ type Operation =
 interface BatchBody { operations: Operation[] }
 
 function valid(op: Operation): boolean {
-  if (!TABLES.has(op.table) || !/^[A-Za-z0-9_-]{1,128}$/.test(op.uid)) return false;
+  if (!TABLES.has(op.table) || !/^[A-Za-z0-9._:-]{1,128}$/.test(op.uid)) return false;
   if (op.action === "create") return op.expectedRevision === 0 && !!op.record && op.record.uid === op.uid;
   if (op.action === "update") return Number.isInteger(op.expectedRevision) && op.expectedRevision > 0 && !!op.record && op.record.uid === op.uid;
   return op.action === "delete" && Number.isInteger(op.expectedRevision) && op.expectedRevision > 0;

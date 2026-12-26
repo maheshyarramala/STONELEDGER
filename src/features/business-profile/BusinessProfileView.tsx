@@ -1,16 +1,14 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { Save, Upload, Trash2, CheckCircle2, History } from 'lucide-react';
-import { db } from '@/src/db/database';
 import { getStateByCode } from '@/src/db/indianStates';
-import { saveBusinessProfile } from '@/src/db/masters';
 import type {
   AddressBlock,
   AppSettings,
   BusinessProfile,
   GstRegistrationType,
 } from '@/src/db/types';
+import { loadCloudBusinessProfile, saveCloudBusinessProfile } from '@/src/lib/cloudBusinessProfile';
 import {
   formatDateTimeIN,
   formatDocumentNumber,
@@ -60,22 +58,27 @@ const EMPTY_ADDRESS: AddressBlock = {
 type FieldErrorMap = Record<string, string>;
 
 export function BusinessProfileView({ settings }: BusinessProfileViewProps) {
-  const allProfiles = useLiveQuery(
-    () => db.businessProfiles.toArray().then((rows) => rows.sort((a, b) => (b.version ?? 1) - (a.version ?? 1))),
-    []
-  );
+  const [allProfiles, setAllProfiles] = React.useState<BusinessProfile[] | undefined>(undefined);
+  const [invoiceSequence, setInvoiceSequence] = React.useState<{ currentValue: number } | undefined>(undefined);
+  const [cloudLoading, setCloudLoading] = React.useState(true);
+  const [cloudLoadError, setCloudLoadError] = React.useState<string | null>(null);
+  const refreshCloudProfile = React.useCallback(async () => {
+    setCloudLoading(true);
+    setCloudLoadError(null);
+    try {
+      const result = await loadCloudBusinessProfile(settings.activeFinancialYear);
+      setAllProfiles(result.profiles.map((row) => row.record));
+      setInvoiceSequence(result.invoiceSequence?.record);
+    } catch (error) {
+      setCloudLoadError(error instanceof Error ? error.message : 'Unable to load company settings from cloud.');
+    } finally {
+      setCloudLoading(false);
+    }
+  }, [settings.activeFinancialYear]);
+  React.useEffect(() => { void refreshCloudProfile(); }, [refreshCloudProfile]);
   const activeProfile: BusinessProfile | undefined = React.useMemo(
     () => allProfiles?.find((p) => p.isActive) ?? allProfiles?.[0],
     [allProfiles]
-  );
-
-  const invoiceSequence = useLiveQuery(
-    () =>
-      db.documentSequences
-        .where('key')
-        .equals(`sales_invoice::${settings.activeFinancialYear}`)
-        .first(),
-    [settings.activeFinancialYear]
   );
 
   const [legalName, setLegalName] = React.useState('');
@@ -235,7 +238,7 @@ export function BusinessProfileView({ settings }: BusinessProfileViewProps) {
     setSaving(true);
     try {
       const data = parsed.data;
-      const saved = await saveBusinessProfile({
+      const saved = await saveCloudBusinessProfile({
         legalName: data.legalName,
         tradeName: data.tradeName,
         gstRegistrationType: data.gstRegistrationType,
@@ -260,7 +263,8 @@ export function BusinessProfileView({ settings }: BusinessProfileViewProps) {
         },
       });
       hydratedUidRef.current = saved.uid;
-      toast.success(`Business profile saved (Revision v${saved.version ?? 1}).`);
+      await refreshCloudProfile();
+      toast.success(`Business profile saved to cloud (Revision v${saved.version ?? 1}).`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save business profile.');
     } finally {
@@ -297,6 +301,9 @@ export function BusinessProfileView({ settings }: BusinessProfileViewProps) {
           </p>
         </div>
 
+        <Button type="button" variant="outline" onClick={() => void refreshCloudProfile()} disabled={cloudLoading || saving} className="shrink-0">
+          Refresh Cloud Data
+        </Button>
         <Button
           type="submit"
           form="business-profile-form"
@@ -343,6 +350,8 @@ export function BusinessProfileView({ settings }: BusinessProfileViewProps) {
         </div>
       )}
 
+      {cloudLoadError && <div role="alert" className="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900">Cloud profile load failed: {cloudLoadError}</div>}
+      {cloudLoading && <p className="text-xs text-muted-foreground">Loading company profile from cloud…</p>}
       <form id="business-profile-form" onSubmit={handleSubmit}>
         <Tabs defaultValue="identity">
           <TabsList>

@@ -60,7 +60,7 @@ function collectionPath(table: TableName): string {
 }
 
 function recordPath(table: TableName, uid: string): string {
-  if (!uid || uid.length > 128 || !/^[A-Za-z0-9_-]+$/.test(uid)) throw new Error("Invalid cloud record identifier.");
+  if (!uid || uid.length > 128 || !/^[A-Za-z0-9._:-]{1,128}$/.test(uid)) throw new Error("Invalid cloud record identifier.");
   return `${collectionPath(table)}/${encodeURIComponent(uid)}`;
 }
 
