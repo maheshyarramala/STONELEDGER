@@ -199,7 +199,7 @@ export function reconcileCloudInvoices(input: {
     const hireByUid = new Map((input.lorryHires ?? []).map((hire) => [hire.uid, hire]));
     const expenseTotals = new Map<string, number>();
     const paymentTotals = new Map<string, number>();
-    for (const allocation of input.paymentAllocations) {
+    for (const allocation of input.paymentAllocations ?? []) {
       if (allocation.status === "reversed") {
         if (allocation.targetType === "expense" && (!allocation.reversedAt || !allocation.reversalReason?.trim())) {
           issues.push({ id: "expense-allocation-reversal-audit:" + allocation.uid, severity: "warning", documentType: "expense", documentUid: allocation.uid, documentNumber: allocation.targetNumber, amount: money(allocation.allocatedAmount), message: "Reversed expense allocation is missing its reversal timestamp or reason." });
