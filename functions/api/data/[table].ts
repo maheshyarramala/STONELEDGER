@@ -17,13 +17,19 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env, params })
   const url = new URL(request.url);
   const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") ?? 100) || 100));
   const offset = Math.max(0, Number(url.searchParams.get("offset") ?? 0) || 0);
-  const rows = await env.DB.prepare(
-    "SELECT record_uid, payload_json, revision, created_at, updated_at FROM business_records WHERE table_name = ? ORDER BY created_at, record_uid LIMIT ? OFFSET ?"
-  ).bind(table, limit, offset).all<RecordRow>();
-  return json({ table, records: (rows.results ?? []).map((row) => ({
+  const [rows, count] = await Promise.all([
+    env.DB.prepare(
+      "SELECT record_uid, payload_json, revision, created_at, updated_at FROM business_records WHERE table_name = ? ORDER BY created_at, record_uid LIMIT ? OFFSET ?"
+    ).bind(table, limit, offset).all<RecordRow>(),
+    env.DB.prepare("SELECT COUNT(*) AS total FROM business_records WHERE table_name = ?")
+      .bind(table).first<{ total: number }>(),
+  ]);
+  const records = (rows.results ?? []).map((row) => ({
     uid: row.record_uid, record: JSON.parse(row.payload_json), revision: row.revision,
     createdAt: row.created_at, updatedAt: row.updated_at
-  })), limit, offset });
+  }));
+  const total = Number(count?.total ?? 0);
+  return json({ table, records, limit, offset, total, hasMore: offset + records.length < total });
 };
 
 interface RecordRow { record_uid: string; payload_json: string; revision: number; created_at: string; updated_at: string }
