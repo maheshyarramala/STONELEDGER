@@ -1,5 +1,4 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
@@ -14,23 +13,12 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
+import { listAllCloudRecords } from '@/src/lib/cloudData';
 import {
-  createEwbFromDeliveryChallan,
-  createEwbFromSalesInvoice,
-  createManualEwbDraft,
-  deleteEwayBill,
   EWB_STATUS_LABELS,
-  exportEwayBillsToJson,
-  getEligibleInvoicesForEwb,
-  importPortalResponseJson,
-  runAndPersistEwbValidation,
-  saveEwbPartA,
-  saveEwbPartB,
-  transitionEwbStatus,
 } from '@/src/db/ewayBills';
-import type { EwayBillEvent, EwayBillRecord, EwbStatus } from '@/src/db/types';
+import type { BusinessProfile, EwayBillEvent, EwayBillRecord, EwbStatus } from '@/src/db/types';
+import { createCloudEwbFromDeliveryChallan, createCloudEwbFromSalesInvoice, createCloudManualEwbDraft, deleteCloudEwb, exportCloudEwayBills, importCloudEwbPortalResponse, loadCloudEwayBillWorkspace, saveCloudEwbPartA, saveCloudEwbPartB, transitionCloudEwbStatus, validateCloudEwb, type CloudEwayBill } from '@/src/lib/cloudEwayBills';
 import { formatDateIN, formatINR } from '@/src/lib/format';
 import {
   estimateRule138ValidityDays,
@@ -73,7 +61,7 @@ import { Textarea } from '@/src/components/ui/textarea';
 export function EwayBillCentreView() {
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState('all');
-  const [selectedIds, setSelectedIds] = React.useState<number[]>([]);
+  const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
 
   const [createOpen, setCreateOpen] = React.useState(false);
   const [createSource, setCreateSource] = React.useState<'invoice' | 'challan' | 'manual'>('invoice');
@@ -82,6 +70,13 @@ export function EwayBillCentreView() {
   const [createDistanceKm, setCreateDistanceKm] = React.useState(0);
 
   const [activeEwb, setActiveEwb] = React.useState<EwayBillRecord | null>(null);
+  const [activeRow, setActiveRow] = React.useState<CloudEwayBill | null>(null);
+  const [cloudRows, setCloudRows] = React.useState<CloudEwayBill[]>([]);
+  const [eligibleInvoices, setEligibleInvoices] = React.useState<import('@/src/db/types').SalesInvoice[]>([]);
+  const [challans, setChallans] = React.useState<import('@/src/db/types').DeliveryChallan[]>([]);
+  const [events, setEvents] = React.useState<EwayBillEvent[]>([]);
+  const [activeProfile, setActiveProfile] = React.useState<BusinessProfile | undefined>();
+  const [loading, setLoading] = React.useState(true);
   const [editorTab, setEditorTab] = React.useState('part-a');
 
   const [exportModalOpen, setExportModalOpen] = React.useState(false);
@@ -114,17 +109,15 @@ export function EwayBillCentreView() {
   });
   const [statusReason, setStatusReason] = React.useState('');
 
-  const ewbs = useLiveQuery(() => db.ewayBills.toArray(), []) ?? [];
-  const eligibleInvoices = useLiveQuery(() => getEligibleInvoicesForEwb(db), []) ?? [];
-  const challans = useLiveQuery(() => db.deliveryChallans.toArray(), []) ?? [];
-  const events: EwayBillEvent[] =
-    useLiveQuery(
-      async (): Promise<EwayBillEvent[]> =>
-        activeEwb
-          ? db.ewayBillEvents.where('ewayBillUid').equals(activeEwb.uid).toArray()
-          : [],
-      [activeEwb?.uid]
-    ) ?? [];
+  const refreshCloud = React.useCallback(async () => {
+    const data = await loadCloudEwayBillWorkspace(); setCloudRows(data.ewbs); setEligibleInvoices(data.invoices); setChallans(data.challans); setActiveProfile(data.profile);
+    setEvents(data.events.map(row => row.record).filter(evt => !activeEwb || evt.ewayBillUid === activeEwb.uid));
+    if (activeEwb) { const row = data.ewbs.find(x => x.uid === activeEwb.uid); if (row) { setActiveRow(row); setActiveEwb(row.record); } }
+    setLoading(false);
+  }, [activeEwb?.uid]);
+  React.useEffect(() => { void refreshCloud().catch(err => toast.error(err instanceof Error ? err.message : 'Cloud EWB load failed.')); }, [refreshCloud]);
+  React.useEffect(() => { const refresh = () => { if (document.visibilityState === 'visible') void refreshCloud(); }; window.addEventListener('focus', refresh); document.addEventListener('visibilitychange', refresh); return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); }; }, [refreshCloud]);
+  const ewbs = React.useMemo(() => cloudRows.map(row => row.record), [cloudRows]);
 
   const openEditor = (rec: EwayBillRecord) => {
     setActiveEwb(rec);
