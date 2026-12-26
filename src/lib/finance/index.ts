@@ -195,6 +195,30 @@ export function reverseLorryHireAdvance(hire: LorryHireRecord, amount: number): 
   return { ...hire, advancePaid, balancePayable, paymentStatus: balancePayable <= 0.01 ? 'paid' : balancePayable < roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax) - 0.01 ? 'partial' : 'unpaid' };
 }
 
+/** Apply a transporter payout to a confirmed Lorry Hire voucher. */
+export function applyLorryHirePayment(hire: LorryHireRecord, amount: number): LorryHireRecord {
+  const value = roundCurrency(amount);
+  if (!Number.isFinite(value) || value <= 0) throw new Error('Lorry Hire payment must be greater than zero.');
+  const outstanding = getLorryHireOutstanding(hire);
+  if (value > outstanding + 0.01) throw new Error('Payment exceeds the Lorry Hire outstanding balance.');
+  const balancePayable = roundCurrency(Math.max(0, outstanding - value));
+  const total = roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax);
+  return { ...hire, balancePayable, paymentStatus: balancePayable <= 0.01 && total > 0 ? 'paid' : 'partial' };
+}
+
+/** Restore only the amount previously settled by payment; advance adjustments remain untouched. */
+export function reverseLorryHirePayment(hire: LorryHireRecord, amount: number): LorryHireRecord {
+  const value = roundCurrency(amount);
+  if (!Number.isFinite(value) || value <= 0) throw new Error('Lorry Hire payment reversal must be greater than zero.');
+  const total = roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax);
+  const advancePaid = roundCurrency(hire.advancePaid ?? 0);
+  const outstanding = getLorryHireOutstanding(hire);
+  const paymentSettled = roundCurrency(Math.max(0, total - advancePaid - outstanding));
+  if (value > paymentSettled + 0.01) throw new Error('Payment reversal exceeds the amount settled by transporter payouts.');
+  const balancePayable = roundCurrency(Math.min(Math.max(0, total - advancePaid), outstanding + value));
+  return { ...hire, balancePayable, paymentStatus: balancePayable <= 0.01 && total > 0 ? 'paid' : balancePayable < total - advancePaid - 0.01 ? 'partial' : 'unpaid' };
+}
+
 export function getLorryHireOutstanding(hire: LorryHireRecord): number {
   const outstanding = hire.balancePayable ?? hire.grandTotalPayable ?? hire.totalPayableBeforeTax;
   return roundCurrency(Math.max(0, outstanding));
