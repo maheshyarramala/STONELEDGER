@@ -21,7 +21,7 @@ export function reconcileCloudInvoices(input: {
   advances: AdvanceRecord[];
 }): InvoiceReconciliationIssue[] {
   const issues: InvoiceReconciliationIssue[] = [];
-  const invoices = new Map<string, { type: "sales_invoice" | "purchase_invoice"; uid: string; number: string; partyUid: string; total: number; paid: number; balance: number; status: string }>();
+  const invoices = new Map<string, { type: "sales_invoice" | "purchase_invoice"; uid: string; number: string; partyUid: string; total: number; paid: number; balance: number; adjustedByNotes: boolean; status: string }>();
   const salesByUid = new Map(input.salesInvoices.map((invoice) => [invoice.uid, invoice]));
   const noteTotals = new Map<string, { credit: number; debit: number }>();
   for (const note of input.salesInvoices) {
@@ -51,11 +51,11 @@ export function reconcileCloudInvoices(input: {
     if (adjustedTotal < -0.01) {
       issues.push({ id: "note-overadjusted:" + invoice.uid, severity: "error", documentType: "sales_invoice", documentUid: invoice.uid, documentNumber: invoice.invoiceNumber, amount: money(Math.abs(adjustedTotal)), message: "Posted credit notes exceed the original invoice value after debit-note adjustments." });
     }
-    invoices.set(invoice.uid, { type: "sales_invoice", uid: invoice.uid, number: invoice.invoiceNumber, partyUid: invoice.customerUid, total: Math.max(0, adjustedTotal), paid: money(invoice.receivedAmount), balance: money(invoice.balanceDue), status: invoice.status });
+    invoices.set(invoice.uid, { type: "sales_invoice", uid: invoice.uid, number: invoice.invoiceNumber, partyUid: invoice.customerUid, total: Math.max(0, adjustedTotal), paid: money(invoice.receivedAmount), balance: money(invoice.balanceDue), adjustedByNotes: Math.abs(notes.credit - notes.debit) > 0.01, status: invoice.status });
   }
   for (const invoice of input.purchaseInvoices) {
     if (invoice.status === "draft" || invoice.status === "cancelled") continue;
-    invoices.set(invoice.uid, { type: "purchase_invoice", uid: invoice.uid, number: invoice.invoiceNumber, partyUid: invoice.supplierUid, total: money(invoice.totalAmount), paid: money(invoice.paidAmount), balance: money(invoice.balanceDue), status: invoice.status });
+    invoices.set(invoice.uid, { type: "purchase_invoice", uid: invoice.uid, number: invoice.invoiceNumber, partyUid: invoice.supplierUid, total: money(invoice.totalAmount), paid: money(invoice.paidAmount), balance: money(invoice.balanceDue), adjustedByNotes: false, status: invoice.status });
   }
 
   const settled = new Map<string, number>();
@@ -109,7 +109,18 @@ export function reconcileCloudInvoices(input: {
     const recordedPaid = money(invoice.paid);
     const allocatedPaid = money(settled.get(invoice.uid) ?? 0);
     if (allocatedPaid > invoice.total + 0.01) {
-      issues.push({ id: "invoice-overpaid:" + invoice.uid, severity: "error", documentType: invoice.type, documentUid: invoice.uid, documentNumber: invoice.number, amount: money(allocatedPaid - invoice.total), message: "Recorded active payment and advance allocations exceed the invoice total." });
+      const excess = money(allocatedPaid - invoice.total);
+      issues.push({
+        id: invoice.type === "sales_invoice" && invoice.adjustedByNotes ? "credit-balance-after-note:" + invoice.uid : "invoice-overpaid:" + invoice.uid,
+        severity: invoice.type === "sales_invoice" && invoice.adjustedByNotes ? "warning" : "error",
+        documentType: invoice.type,
+        documentUid: invoice.uid,
+        documentNumber: invoice.number,
+        amount: excess,
+        message: invoice.type === "sales_invoice" && invoice.adjustedByNotes
+          ? "Receipts and advances exceed the receivable after credit/debit notes; the excess is a customer credit balance to review for refund or advance treatment."
+          : "Recorded active payment and advance allocations exceed the invoice total.",
+      });
     }
     if (Math.abs(recordedPaid - allocatedPaid) > 0.01) {
       issues.push({ id: "balance-drift:" + invoice.uid, severity: "warning", documentType: invoice.type, documentUid: invoice.uid, documentNumber: invoice.number, amount: money(Math.abs(recordedPaid - allocatedPaid)), message: "Invoice paid amount does not match its active payment and advance allocations." });
