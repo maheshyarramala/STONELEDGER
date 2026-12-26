@@ -45,19 +45,19 @@ export const onRequestPut: PagesFunction<Env> = async ({ request, env, params })
   const payload = JSON.stringify(body.record);
   if (new TextEncoder().encode(payload).byteLength > 900_000) return fail("Record is too large. Store large attachments separately.", 413);
   const now = new Date().toISOString();
-  const result = body.expectedRevision === 0
-    ? await env.DB.prepare(
+  const write = body.expectedRevision === 0
+    ? env.DB.prepare(
         "INSERT OR IGNORE INTO business_records(table_name,record_uid,payload_json,revision,created_at,updated_at) VALUES(?,?,?,1,?,?)"
-      ).bind(table, uid, payload, now, now).run()
-    : await env.DB.prepare(
+      ).bind(table, uid, payload, now, now)
+    : env.DB.prepare(
         "UPDATE business_records SET payload_json = ?, revision = revision + 1, updated_at = ? WHERE table_name = ? AND record_uid = ? AND revision = ?"
-      ).bind(payload, now, table, uid, body.expectedRevision).run();
-  if (!result.meta.changes) return fail("Record changed elsewhere or already exists. Refresh before saving.", 409);
-  const revision = body.expectedRevision + 1;
-  await env.DB.prepare(
-    "INSERT INTO cloud_audit_log(id,actor_user_id,action,table_name,record_uid,details_json,created_at) VALUES(?,?,?,?,?,?,?)"
+      ).bind(payload, now, table, uid, body.expectedRevision);
+  const audit = env.DB.prepare(
+    "INSERT INTO cloud_audit_log(id,actor_user_id,action,table_name,record_uid,details_json,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM business_records WHERE table_name = ? AND record_uid = ? AND revision = ?)"
   ).bind(crypto.randomUUID(), user.id, body.expectedRevision === 0 ? "record_created" : "record_updated",
-    table, uid, JSON.stringify({ revision }), now).run();
+    table, uid, JSON.stringify({ revision: body.expectedRevision + 1 }), now, table, uid, body.expectedRevision + 1);
+  const results = await env.DB.batch([write, audit]);
+  if (!results[0]?.meta.changes) return fail("Record changed elsewhere or already exists. Refresh before saving.", 409);
   return json({ success: true, uid, revision, updatedAt: now });
 };
 
@@ -73,13 +73,14 @@ export const onRequestDelete: PagesFunction<Env> = async ({ request, env, params
     return fail("A valid expected revision is required to delete a record.", 400);
   }
   const now = new Date().toISOString();
-  const result = await env.DB.prepare(
-    "DELETE FROM business_records WHERE table_name = ? AND record_uid = ? AND revision = ?"
-  ).bind(table, uid, body.expectedRevision).run();
-  if (!result.meta.changes) return fail("Record changed elsewhere or no longer exists. Refresh before deleting.", 409);
-  await env.DB.prepare(
-    "INSERT INTO cloud_audit_log(id,actor_user_id,action,table_name,record_uid,details_json,created_at) VALUES(?,?,?,?,?,?,?)"
+  const audit = env.DB.prepare(
+    "INSERT INTO cloud_audit_log(id,actor_user_id,action,table_name,record_uid,details_json,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM business_records WHERE table_name = ? AND record_uid = ? AND revision = ?)"
   ).bind(crypto.randomUUID(), user.id, "record_deleted", table, uid,
-    JSON.stringify({ deletedRevision: body.expectedRevision }), now).run();
+    JSON.stringify({ deletedRevision: body.expectedRevision }), now, table, uid, body.expectedRevision);
+  const remove = env.DB.prepare(
+    "DELETE FROM business_records WHERE table_name = ? AND record_uid = ? AND revision = ?"
+  ).bind(table, uid, body.expectedRevision);
+  const results = await env.DB.batch([audit, remove]);
+  if (!results[1]?.meta.changes) return fail("Record changed elsewhere or no longer exists. Refresh before deleting.", 409);
   return json({ success: true, uid, deletedRevision: body.expectedRevision, deletedAt: now });
 };
