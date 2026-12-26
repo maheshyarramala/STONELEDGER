@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LorryHireRecord, Trip } from "../../db/types";
 import { removeLorryHireTripCosts } from "../cloudLorryHire";
-import { applyLorryHireAdvance, reverseLorryHireAdvance, getLorryHireOutstanding, isLorryHireEligibleForTransporterPayment } from "../finance";
+import { applyLorryHireAdvance, reverseLorryHireAdvance, applyLorryHirePayment, reverseLorryHirePayment, getLorryHireOutstanding, isLorryHireEligibleForTransporterPayment } from "../finance";
 
 const trip = (overrides: Partial<Trip> = {}): Trip => ({
  uid: "trip-1", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
@@ -53,6 +53,26 @@ describe("Lorry Hire settlement calculations", () => {
   expect(reversed.advancePaid).toBe(0);
   expect(reversed.balancePayable).toBe(1200);
   expect(reversed.paymentStatus).toBe("unpaid");
+ });
+ it("tracks partial and full transporter payout settlements", () => {
+  const partial = applyLorryHirePayment(hire(), 450);
+  expect(partial.balancePayable).toBe(750);
+  expect(partial.paymentStatus).toBe("partial");
+  const settled = applyLorryHirePayment(partial, 750);
+  expect(settled.balancePayable).toBe(0);
+  expect(settled.paymentStatus).toBe("paid");
+ });
+ it("reverses a payout without changing separately adjusted advances", () => {
+  const withAdvance = applyLorryHireAdvance(hire(), 300);
+  const afterPayout = applyLorryHirePayment(withAdvance, 400);
+  const reversed = reverseLorryHirePayment(afterPayout, 400);
+  expect(reversed.advancePaid).toBe(300);
+  expect(reversed.balancePayable).toBe(900);
+  expect(reversed.paymentStatus).toBe("partial");
+ });
+ it("rejects payout over-allocation and reversal beyond settled payouts", () => {
+  expect(() => applyLorryHirePayment(hire(), 1200.02)).toThrow(/exceeds/i);
+  expect(() => reverseLorryHirePayment(hire(), 1)).toThrow(/exceeds/i);
  });
  it("only permits transporter payouts for confirmed vouchers belonging to that transporter", () => {
   const record = { ...hire(), transporterUid: "transporter-1" };
