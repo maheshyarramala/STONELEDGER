@@ -5,6 +5,8 @@ import {
   computeAgeingBucket,
   computeFinancialReport,
   computeUnifiedExpenses,
+  getSalesInvoiceAdjustedTotal,
+  getSalesInvoiceAdjustedOutstanding,
   validateAdvanceAllocation,
   validatePaymentAllocation,
 } from '../finance';
@@ -352,6 +354,34 @@ describe('Bundle 6 Financial Calculation Engine', () => {
     });
     expect(supLedger.closingBalance).toBe(15750);
     expect(supLedger.closingSide).toBe('Cr');
+  });
+
+  it('applies finalized credit and debit notes to customer receivable and ageing without mutating the original invoice', () => {
+    const invoice = makeSalesInvoice({ uid: 'note_base', totalAmount: 21000, receivedAmount: 5000, balanceDue: 16000 });
+    const credit = makeSalesInvoice({
+      uid: 'cn_final', invoiceNumber: 'CN-001', documentKind: 'credit_note', originalInvoiceUid: invoice.uid,
+      status: 'finalized', totalAmount: 3000, receivedAmount: 0, balanceDue: 0,
+    });
+    const debit = makeSalesInvoice({
+      uid: 'dn_final', invoiceNumber: 'DN-001', documentKind: 'debit_note', originalInvoiceUid: invoice.uid,
+      status: 'finalized', totalAmount: 1000, receivedAmount: 0, balanceDue: 0,
+    });
+    const draftCredit = makeSalesInvoice({
+      uid: 'cn_draft', invoiceNumber: 'CN-DRAFT', documentKind: 'credit_note', originalInvoiceUid: invoice.uid,
+      status: 'draft', totalAmount: 9000, receivedAmount: 0, balanceDue: 0,
+    });
+    const docs = [invoice, credit, debit, draftCredit];
+    expect(getSalesInvoiceAdjustedTotal(invoice, docs)).toBe(19000);
+    expect(getSalesInvoiceAdjustedOutstanding(invoice, docs)).toBe(14000);
+    const ledger = buildCustomerLedger({
+      customer: makeCustomer(), salesInvoices: docs, payments: [], advances: [], advanceAllocations: [],
+      openingBalances: [], adjustments: [], asOfDate: '2026-05-01',
+    });
+    expect(ledger.closingBalance).toBe(19000);
+    expect(ledger.outstandingInvoices).toHaveLength(1);
+    expect(ledger.outstandingInvoices[0].balanceDue).toBe(14000);
+    expect(ledger.outstandingInvoices[0].noteAdjustment).toBe(-2000);
+    expect(invoice.balanceDue).toBe(16000);
   });
 
   it('filters customer and supplier statements by financial year and date range', () => {
