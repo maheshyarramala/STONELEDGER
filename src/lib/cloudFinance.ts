@@ -1,7 +1,7 @@
 import type { AdvanceAllocationRecord, AdvanceRecord, AuditLogEntry, BusinessProfile, BusinessSnapshot, Customer, DocumentSequence, DocumentSequenceHistoryEntry, DocumentSequenceType, ExpenseRecord, LorryHireRecord, OpeningBalanceRecord, PaymentAllocationEntry, PaymentAllocationRecord, PaymentEventRecord, PaymentMode, PaymentPartyType, PaymentRecord, PaymentRecordType, PurchaseInvoice, ReceiptRecord, SalesInvoice, Supplier, Transporter } from "../db/types";
 import { amountToWordsINR } from "../lib/gst/amountInWords";
 import { formatDocumentNumber, getFinancialYear, roundCurrency } from "./format";
-import { validatePaymentAllocation, isFinalizedPurchaseInvoice, isFinalizedSalesInvoice, isSupplierExpenseEligibleForPayment, getExpenseOutstanding, isLorryHireEligibleForTransporterPayment, getLorryHireOutstanding } from "./finance";
+import { validatePaymentAllocation, isFinalizedPurchaseInvoice, isFinalizedSalesInvoice, isSupplierExpenseEligibleForPayment, getExpenseOutstanding, isLorryHireEligibleForTransporterPayment, getLorryHireOutstanding, applyLorryHireAdvance, reverseLorryHireAdvance } from "./finance";
 import { applyCloudBatch, listAllCloudRecords, getCloudRecord, type CloudBatchOperation, type CloudRecord } from "./cloudData";
 
 type Seq = DocumentSequence & { uid: string };
@@ -71,7 +71,8 @@ export async function loadCloudPaymentWorkspace(){
 }
 export async function recordCloudPayment(input:RecordCloudPaymentInput):Promise<{payment:PaymentRecord;receipt?:ReceiptRecord;advance?:AdvanceRecord}>{
  const amount=roundCurrency(input.amount);if(!Number.isFinite(amount)||amount<=0)throw new Error("Payment amount must be greater than zero.");
- if(input.partyType==="transporter"&&input.paymentType!=="transporter_payment")throw new Error("Only transporter payments against Lorry Hire vouchers are enabled; transport advances remain gated.");
+ if(input.partyType==="transporter"&&input.paymentType!=="transporter_payment"&&input.paymentType!=="transport_advance")throw new Error("Unsupported transporter payment type.");
+ if(input.partyType==="transporter"&&input.paymentType==="transport_advance"&&(input.allocations??[]).some(x=>roundCurrency(x.allocatedAmount)>0))throw new Error("A transport advance must remain unallocated until it is adjusted against a Lorry Hire voucher.");
  const unsupported=(input.allocations??[]).find(x=>x.targetType==="lorry_hire"&&input.partyType!=="transporter");
  if(unsupported)throw new Error("Lorry Hire vouchers can only be settled through a payment to their linked transporter.");
  const fy=getFinancialYear(input.paymentDate),now=new Date().toISOString();
@@ -98,7 +99,7 @@ export async function recordCloudPayment(input:RecordCloudPaymentInput):Promise<
  }
  const validation=validatePaymentAllocation({paymentAmount:amount,allocations:resolved.map(x=>({targetType:x.type,targetUid:x.row.uid,targetNumber:x.number,allocatedAmount:x.amount,eligibleOutstanding:x.outstanding})),allowUnallocatedAsAdvance:input.keepUnallocatedAsAdvance??true});
  if(!validation.ok)throw new Error(validation.errors[0]);
- if(input.partyType==="transporter"&&(resolved.some(x=>x.type!=="lorry_hire")||validation.unallocatedAmount>.01||resolved.length===0))throw new Error("A transporter payment must be fully allocated to active Lorry Hire vouchers. Transport advances are not enabled yet.");
+ if(input.partyType==="transporter"&&input.paymentType==="transporter_payment"&&(resolved.some(x=>x.type!=="lorry_hire")||validation.unallocatedAmount>.01||resolved.length===0))throw new Error("A transporter payment must be fully allocated to active Lorry Hire vouchers.");
  const seqType:DocumentSequenceType=input.partyType==="customer"&&direction==="received_from_customer"?"payment_receipt":input.partyType==="supplier"?"supplier_payment_voucher":input.partyType==="transporter"?"transporter_payment_voucher":"expense_voucher";
  const paymentUid=uid("pay"),ops:CloudBatchOperation[]=[],seqNumber=await allocateSequence(seqType,fy,sequences,paymentUid,ops);
  const entries:PaymentAllocationEntry[]=resolved.map(x=>({invoiceUid:x.row.uid,invoiceNumber:x.number,allocatedAmount:x.amount,targetType:x.type}));
@@ -224,47 +225,48 @@ export interface ApplyCloudAdvanceInput {
 }
 
 export async function applyCloudAdvanceToTarget(input:ApplyCloudAdvanceInput):Promise<AdvanceAllocationRecord>{
- if(input.targetType!=="sales_invoice"&&input.targetType!=="purchase_invoice")throw new Error("Advance adjustments are currently available only against cloud-backed sales and purchase invoices.");
+ if(input.targetType!=="sales_invoice"&&input.targetType!=="purchase_invoice"&&input.targetType!=="lorry_hire")throw new Error("This advance target is not supported.");
  const amount=roundCurrency(input.allocatedAmount);if(!Number.isFinite(amount)||amount<=0)throw new Error("Advance adjustment amount must be greater than zero.");
- const [advances,advanceAllocations,sales,purchases]=await Promise.all([
+ const [advances,advanceAllocations,sales,purchases,hires]=await Promise.all([
   listAllCloudRecords<AdvanceRecord>("advances"),listAllCloudRecords<AdvanceAllocationRecord>("advanceAllocations"),
-  listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices")
+  listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices"),listAllCloudRecords<LorryHireRecord>("lorryHires")
  ]);
  const ar=advances.find(x=>x.uid===input.advanceUid);if(!ar)throw new Error("Advance record not found in the central database.");
  const adv=ar.record;if(adv.status==="reversed"||adv.status==="cancelled")throw new Error("This advance is reversed or cancelled.");
  if(adv.availableBalance<amount-.01)throw new Error("Adjustment exceeds the available advance balance.");
- const table=input.targetType==="sales_invoice"?sales:purchases;
- const tr=table.find(x=>x.uid===input.targetUid);if(!tr)throw new Error("Target invoice not found in the central database.");
+ const table=input.targetType==="sales_invoice"?sales:input.targetType==="purchase_invoice"?purchases:hires;
+ const tr=table.find(x=>x.uid===input.targetUid);if(!tr)throw new Error("Target document not found in the central database.");
  const target=tr.record as any;
- if(input.targetType==="sales_invoice"?!isFinalizedSalesInvoice(target):!isFinalizedPurchaseInvoice(target))throw new Error("Only finalized invoices can receive an advance adjustment.");
- const expectedParty=input.targetType==="sales_invoice"?target.customerUid:target.supplierUid;
- if(expectedParty&&expectedParty!==adv.partyUid)throw new Error("The selected invoice does not belong to the advance party.");
- const outstanding=roundCurrency(target.balanceDue??Math.max(0,target.totalAmount-(input.targetType==="sales_invoice"?(target.receivedAmount??0):(target.paidAmount??0))));
+ if(input.targetType==="sales_invoice"?!isFinalizedSalesInvoice(target):input.targetType==="purchase_invoice"?!isFinalizedPurchaseInvoice(target):target.status!=="confirmed")throw new Error("Only finalized invoices or confirmed Lorry Hire vouchers can receive an advance adjustment.");
+ const expectedParty=input.targetType==="sales_invoice"?target.customerUid:input.targetType==="purchase_invoice"?target.supplierUid:target.transporterUid;
+ if(input.targetType==="lorry_hire"&&(adv.partyType!=="transporter"||adv.direction!=="paid"))throw new Error("Only a paid transporter advance can be adjusted against Lorry Hire.");
+ if(expectedParty&&expectedParty!==adv.partyUid)throw new Error("The selected document does not belong to the advance party.");
+ const outstanding=input.targetType==="lorry_hire"?getLorryHireOutstanding(target):roundCurrency(target.balanceDue??Math.max(0,target.totalAmount-(input.targetType==="sales_invoice"?(target.receivedAmount??0):(target.paidAmount??0))));
  if(amount>outstanding+.01)throw new Error("Advance adjustment exceeds the invoice outstanding balance.");
- const now=new Date().toISOString(),allocation:AdvanceAllocationRecord={uid:uid("aalloc"),createdAt:now,updatedAt:now,advanceUid:adv.uid,advanceNumber:adv.advanceNumber,partyType:adv.partyType,partyUid:adv.partyUid,targetType:input.targetType,targetUid:tr.uid,targetNumber:target.invoiceNumber,allocatedAmount:amount,allocationDate:input.allocationDate,status:"active",notes:input.notes?.trim()};
+ const now=new Date().toISOString(),allocation:AdvanceAllocationRecord={uid:uid("aalloc"),createdAt:now,updatedAt:now,advanceUid:adv.uid,advanceNumber:adv.advanceNumber,partyType:adv.partyType,partyUid:adv.partyUid,targetType:input.targetType,targetUid:tr.uid,targetNumber:input.targetType==="lorry_hire"?target.voucherNumber:target.invoiceNumber,allocatedAmount:amount,allocationDate:input.allocationDate,status:"active",notes:input.notes?.trim()};
  const nextAdjusted=roundCurrency(adv.adjustedAmount+amount),nextAvailable=roundCurrency(Math.max(0,adv.originalAmount-nextAdjusted));
  const updatedAdvance:AdvanceRecord={...adv,adjustedAmount:nextAdjusted,availableBalance:nextAvailable,status:nextAvailable<=.01?"fully_adjusted":"partially_adjusted",updatedAt:now};
  const ops:CloudBatchOperation[]=[
   {action:"create",table:"advanceAllocations",uid:allocation.uid,expectedRevision:0,record:allocation as any},
   {action:"update",table:"advances",uid:ar.uid,expectedRevision:ar.revision,record:updatedAdvance as any},
-  {action:"update",table:input.targetType==="sales_invoice"?"salesInvoices":"purchaseInvoices",uid:tr.uid,expectedRevision:tr.revision,record:targetUpdate(input.targetType,tr,amount,now) as any}
+  {action:"update",table:input.targetType==="sales_invoice"?"salesInvoices":input.targetType==="purchase_invoice"?"purchaseInvoices":"lorryHires",uid:tr.uid,expectedRevision:tr.revision,record:(input.targetType==="lorry_hire"?{...applyLorryHireAdvance(target,amount),updatedAt:now}:targetUpdate(input.targetType as "sales_invoice"|"purchase_invoice",tr as CloudRecord<SalesInvoice|PurchaseInvoice>,amount,now)) as any}
  ];
- const al=audit(adv.uid,"advance","update","Adjusted ₹"+amount.toFixed(2)+" from "+adv.advanceNumber+" against "+target.invoiceNumber+".");
+ const al=audit(adv.uid,"advance","update","Adjusted ₹"+amount.toFixed(2)+" from "+adv.advanceNumber+" against "+(input.targetType==="lorry_hire"?target.voucherNumber:target.invoiceNumber)+".");
  ops.push({action:"create",table:"auditLogs",uid:al.uid,expectedRevision:0,record:al as any});
  await applyCloudBatch(ops);return allocation;
 }
 
 export async function reverseCloudAdvanceAllocation(allocationUid:string,reason:string):Promise<void>{
  if(reason.trim().length<5)throw new Error("Provide a reversal reason (minimum 5 characters).");
- const [allocations,advances,sales,purchases]=await Promise.all([
+ const [allocations,advances,sales,purchases,hires]=await Promise.all([
   listAllCloudRecords<AdvanceAllocationRecord>("advanceAllocations"),listAllCloudRecords<AdvanceRecord>("advances"),
-  listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices")
+  listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices"),listAllCloudRecords<LorryHireRecord>("lorryHires")
  ]);
  const row=allocations.find(x=>x.uid===allocationUid);if(!row)throw new Error("Advance allocation not found.");
  const allocation=row.record;if(allocation.status==="reversed")throw new Error("This advance allocation is already reversed.");
- if(allocation.targetType!=="sales_invoice"&&allocation.targetType!=="purchase_invoice")throw new Error("This allocation targets a module that is not yet cloud-backed; reversal is blocked.");
+ if(allocation.targetType!=="sales_invoice"&&allocation.targetType!=="purchase_invoice"&&allocation.targetType!=="lorry_hire")throw new Error("This allocation targets a module that is not yet cloud-backed; reversal is blocked.");
  const ar=advances.find(x=>x.uid===allocation.advanceUid);if(!ar)throw new Error("Parent advance not found.");
- const table=allocation.targetType==="sales_invoice"?sales:purchases,tr=table.find(x=>x.uid===allocation.targetUid);if(!tr)throw new Error("Allocated invoice not found.");
+ const table=allocation.targetType==="sales_invoice"?sales:allocation.targetType==="purchase_invoice"?purchases:hires,tr=table.find(x=>x.uid===allocation.targetUid);if(!tr)throw new Error("Allocated document not found.");
  const adv=ar.record;if(adv.status==="reversed"||adv.status==="cancelled")throw new Error("Cannot reverse an allocation on a reversed or cancelled advance.");
  const now=new Date().toISOString(),nextAdjusted=roundCurrency(Math.max(0,adv.adjustedAmount-allocation.allocatedAmount)),nextAvailable=roundCurrency(Math.max(0,adv.originalAmount-nextAdjusted));
  const updatedAllocation:AdvanceAllocationRecord={...allocation,status:"reversed",reversedAt:now,reversalReason:reason.trim(),updatedAt:now};
@@ -272,7 +274,7 @@ export async function reverseCloudAdvanceAllocation(allocationUid:string,reason:
  const ops:CloudBatchOperation[]=[
   {action:"update",table:"advanceAllocations",uid:row.uid,expectedRevision:row.revision,record:updatedAllocation as any},
   {action:"update",table:"advances",uid:ar.uid,expectedRevision:ar.revision,record:updatedAdvance as any},
-  {action:"update",table:allocation.targetType==="sales_invoice"?"salesInvoices":"purchaseInvoices",uid:tr.uid,expectedRevision:tr.revision,record:targetUpdate(allocation.targetType,tr,-allocation.allocatedAmount,now) as any}
+  {action:"update",table:allocation.targetType==="sales_invoice"?"salesInvoices":allocation.targetType==="purchase_invoice"?"purchaseInvoices":"lorryHires",uid:tr.uid,expectedRevision:tr.revision,record:(allocation.targetType==="lorry_hire"?{...reverseLorryHireAdvance(tr.record as LorryHireRecord,allocation.allocatedAmount),updatedAt:now}:targetUpdate(allocation.targetType,tr as CloudRecord<SalesInvoice|PurchaseInvoice>,-allocation.allocatedAmount,now)) as any}
  ];
  const al=audit(adv.uid,"advance","cancel","Reversed advance adjustment ₹"+allocation.allocatedAmount.toFixed(2)+" on "+allocation.targetNumber+": "+reason.trim()+".");
  ops.push({action:"create",table:"auditLogs",uid:al.uid,expectedRevision:0,record:al as any});

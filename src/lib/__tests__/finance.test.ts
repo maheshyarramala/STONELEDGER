@@ -176,6 +176,29 @@ function makePurchaseInvoice(overrides: Partial<PurchaseInvoice>): PurchaseInvoi
 }
 
 describe('Bundle 6 Financial Calculation Engine', () => {
+  it('updates and reverses transporter advance balances on Lorry Hire vouchers', async () => {
+    const { applyLorryHireAdvance, reverseLorryHireAdvance } = await import('../finance');
+    const hire = {
+      uid: 'hire_adv', createdAt: '2026-04-01T00:00:00Z', updatedAt: '2026-04-01T00:00:00Z',
+      voucherNumber: 'SL-LH/2026-27/0002', financialYear: '2026-27', hireDate: '2026-04-01',
+      transporterUid: 'trans_1', transporterNameSnapshot: 'Balaji Carriers', vehicleNumberSnapshot: 'AP09XX1111',
+      driverNameSnapshot: 'Raju', originLocation: 'Kadapa', destinationLocation: 'Guntur', quantity: 10, unit: 'MT',
+      freightMethod: 'per_trip', freightRate: 10000, agreedFreight: 10000, loadingCharges: 0, unloadingCharges: 0,
+      waitingCharges: 0, otherExpenses: 0, totalPayableBeforeTax: 10000, freightGstApplicable: false,
+      freightGstAmount: 0, grandTotalPayable: 10000, advancePaid: 1000, balancePayable: 9000,
+      paymentStatus: 'partial', status: 'confirmed', notes: '',
+    } as LorryHireRecord;
+    const adjusted = applyLorryHireAdvance(hire, 4000);
+    expect(adjusted.advancePaid).toBe(5000);
+    expect(adjusted.balancePayable).toBe(5000);
+    expect(adjusted.paymentStatus).toBe('partial');
+    const restored = reverseLorryHireAdvance(adjusted, 4000);
+    expect(restored.advancePaid).toBe(1000);
+    expect(restored.balancePayable).toBe(9000);
+    expect(restored.paymentStatus).toBe('partial');
+    expect(() => applyLorryHireAdvance(hire, 10000)).toThrow(/outstanding/);
+  });
+
   it('only permits active Lorry Hire vouchers linked to the selected transporter', async () => {
     const { isLorryHireEligibleForTransporterPayment, getLorryHireOutstanding } = await import('../finance');
     const hire = {

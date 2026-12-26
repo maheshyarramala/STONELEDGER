@@ -172,8 +172,27 @@ export function isSupplierExpenseEligibleForPayment(expense: ExpenseRecord, paym
 
 export function isLorryHireEligibleForTransporterPayment(hire: LorryHireRecord, paymentType: string, transporterUid: string): boolean {
   return paymentType === 'transporter_payment' &&
-    hire.status !== 'cancelled' &&
+    hire.status === 'confirmed' &&
     hire.transporterUid === transporterUid;
+}
+
+export function applyLorryHireAdvance(hire: LorryHireRecord, amount: number): LorryHireRecord {
+  const value = roundCurrency(amount);
+  if (!Number.isFinite(value) || value <= 0) throw new Error('Advance adjustment must be greater than zero.');
+  const outstanding = getLorryHireOutstanding(hire);
+  if (value > outstanding + 0.01) throw new Error('Advance adjustment exceeds the Lorry Hire outstanding balance.');
+  const advancePaid = roundCurrency((hire.advancePaid ?? 0) + value);
+  const balancePayable = roundCurrency(Math.max(0, outstanding - value));
+  const total = roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax);
+  return { ...hire, advancePaid, balancePayable, paymentStatus: balancePayable <= 0.01 && total > 0 ? 'paid' : 'partial' };
+}
+
+export function reverseLorryHireAdvance(hire: LorryHireRecord, amount: number): LorryHireRecord {
+  const value = roundCurrency(amount);
+  if (!Number.isFinite(value) || value <= 0) throw new Error('Advance reversal must be greater than zero.');
+  const advancePaid = roundCurrency(Math.max(0, (hire.advancePaid ?? 0) - value));
+  const balancePayable = roundCurrency(Math.max(0, (hire.balancePayable ?? getLorryHireOutstanding(hire)) + value));
+  return { ...hire, advancePaid, balancePayable, paymentStatus: advancePaid > 0.01 ? 'partial' : 'unpaid' };
 }
 
 export function getLorryHireOutstanding(hire: LorryHireRecord): number {

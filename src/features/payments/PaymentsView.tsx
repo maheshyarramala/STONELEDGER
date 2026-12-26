@@ -19,6 +19,7 @@ import {
   getExpenseOutstanding,
   isLorryHireEligibleForTransporterPayment,
   getLorryHireOutstanding,
+  isLorryHireEligibleForTransporterPayment,
 } from '@/src/lib/finance';
 import {
   generateAdvanceStatementPdf,
@@ -419,7 +420,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
         allocationDate: advDate,
       });
       await refreshCloudData();
-      toast.success('Advance adjusted against the selected invoice.');
+      toast.success(chosen.targetType === 'lorry_hire' ? 'Transport advance adjusted against the Lorry Hire voucher.' : 'Advance adjusted against the selected invoice.');
       setAdvAdjustTarget(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to adjust advance.');
