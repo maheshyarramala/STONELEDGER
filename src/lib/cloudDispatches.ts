@@ -122,8 +122,8 @@ export async function issueCloudDeliveryChallan(input: SaveCloudDeliveryChallanI
   ]);
   const so = sos.find(x => x.uid === input.salesOrderUid)?.record;
   const inv = invoices.find(x => x.uid === input.salesInvoiceUid)?.record;
-  const trip = trips.find(x => x.uid === input.tripUid);
   const dispatch = dispatches.find(x => x.uid === input.dispatchUid);
+  const trip = trips.find(x => x.uid === input.tripUid || (!input.tripUid && x.uid === dispatch?.record.tripUid));
   const profile = profiles.map(x => x.record).find(x => x.isActive);
   if (input.salesOrderUid && !so) throw new Error("Selected sales order was not found in cloud.");
   if (input.salesInvoiceUid && !inv) throw new Error("Selected sales invoice was not found in cloud.");
