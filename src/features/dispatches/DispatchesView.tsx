@@ -37,7 +37,7 @@ interface DispatchesViewProps {
   onNavigate?: (id: ModuleId) => void;
 }
 
-export function DispatchesView({ onNavigate }: DispatchesViewProps) {
+export function DispatchesView(_props: DispatchesViewProps) {
   const [tab, setTab] = React.useState('dispatches');
   const [dispatchModal, setDispatchModal] = React.useState(false);
   const [editDispatch, setEditDispatch] = React.useState<Dispatch | null>(null);
