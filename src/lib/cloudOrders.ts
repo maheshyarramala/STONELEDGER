@@ -174,9 +174,9 @@ export async function deleteCloudSalesOrder(current: CloudSalesOrder): Promise<v
 }
 
 
+import { roundWeight } from "./format";
 import {
   normalizeToMT,
-  roundWeight,
   validateAllocationAgainstRemaining,
 } from "./quantity";
 import type { RecordFulfillmentInput } from "../db/orders";
