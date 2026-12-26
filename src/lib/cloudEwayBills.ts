@@ -32,7 +32,8 @@ export async function createCloudEwbFromDeliveryChallan(challanUid:string,distan
  if(dc.status==="draft"||dc.status==="cancelled")throw new Error("Issue the Delivery Challan before preparing its E-Way Bill.");
  const dispatch=dispatchRows.find(x=>x.uid===dc.dispatchUid)?.record;
  const linkedInvoiceUid=dc.salesInvoiceUid||dispatch?.salesInvoiceUid;
- const invoice=linkedInvoiceUid?invoiceRows.find(x=>x.uid===linkedInvoiceUid)?.record:undefined;
+ const invoiceCandidate=linkedInvoiceUid?invoiceRows.find(x=>x.uid===linkedInvoiceUid)?.record:undefined;
+ const invoice=invoiceCandidate&&invoiceCandidate.documentKind==="tax_invoice"&&!["draft","cancelled"].includes(invoiceCandidate.status)?invoiceCandidate:undefined;
  const fy=dc.financialYear||getFinancialYear(dc.challanDate),newUid=uid("ewb"),seq=await allocate(fy,newUid);
  const items:EwbLineItem[]=dc.items.map(x=>{
   const source=invoice?.items.find(line=>line.productUid===x.productUid)||invoice?.items.find(line=>line.hsnCode===x.hsnCode&&line.productName.trim().toLowerCase()===x.productName.trim().toLowerCase());
@@ -45,7 +46,7 @@ export async function createCloudEwbFromDeliveryChallan(challanUid:string,distan
  const igst=roundCurrency(items.reduce((n,x)=>n+roundCurrency(x.taxableAmount*x.igstRate/100),0));
  const total=roundCurrency(taxable+cgst+sgst+igst);
  const fromAddress=dc.businessSnapshot?.address||invoice?.businessSnapshot?.address||dc.consignorAddress;
- const r=makeRecord({uid:newUid,number:seq.number,fy,sourceType:"delivery_challan",sourceUid:dc.uid,sourceNumber:dc.challanNumber,snapshot:dc,date:dc.challanDate,docType:"CHL",docNumber:dc.challanNumber,fromGstin:dc.consignorGstin||invoice?.businessSnapshot?.gstin||"",fromName:dc.consignorName||invoice?.businessSnapshot?.tradeName||invoice?.businessSnapshot?.legalName||"",fromAddress,toGstin:dc.consigneeGstin||"URP",toName:dc.consigneeName,toAddress:dc.deliveryAddress,items,taxable,cgst,sgst,igst,other:0,total,distance,vehicle:dc.vehicleNumber||"",transporter:dc.transporterName||"",reason:dc.reasonForMovement||"Movement under Delivery Challan",subType:"8",tripUid:dc.tripUid||dispatch?.tripUid,dispatchUid:dc.dispatchUid});
+ const r=makeRecord({uid:newUid,number:seq.number,fy,sourceType:"delivery_challan",sourceUid:dc.uid,sourceNumber:dc.challanNumber,snapshot:dc,date:dc.challanDate,docType:"CHL",docNumber:dc.challanNumber,fromGstin:dc.consignorGstin||dc.businessSnapshot?.gstin||invoice?.businessSnapshot?.gstin||"",fromName:dc.consignorName||invoice?.businessSnapshot?.tradeName||invoice?.businessSnapshot?.legalName||"",fromAddress,toGstin:dc.consigneeGstin||"URP",toName:dc.consigneeName,toAddress:dc.deliveryAddress,items,taxable,cgst,sgst,igst,other:0,total,distance,vehicle:dc.vehicleNumber||"",transporter:dc.transporterName||"",reason:dc.reasonForMovement||"Movement under Delivery Challan",subType:"8",tripUid:dc.tripUid||dispatch?.tripUid,dispatchUid:dc.dispatchUid});
  r.transDocNumber=dc.challanNumber;r.transDocDate=dc.challanDate;
  r.notes=invoice?"Prepared from Delivery Challan and linked invoice line values, prorated to challan quantities. Verify actual consignment values before export.":"Prepared from Delivery Challan. Enter actual taxable values and GST rates for every goods line before validation and export; no value was inferred.";
  const now=new Date().toISOString(),rel:DocumentRelation={uid:uid("rel"),sourceType:"delivery_challan",sourceUid:dc.uid,sourceNumber:dc.challanNumber,targetType:"eway_bill",targetUid:r.uid,targetNumber:r.localRefNumber,relationType:"challan_to_ewb",createdAt:now},ev=makeEvent(r,"draft_created","Created EWB draft "+r.localRefNumber+" from Delivery Challan "+dc.challanNumber),updated={...dc,ewayBillUid:r.uid,ewayBillRef:r.localRefNumber,updatedAt:now};
