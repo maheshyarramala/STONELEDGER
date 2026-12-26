@@ -265,7 +265,7 @@ export async function applyCloudAdvanceToTarget(input:ApplyCloudAdvanceInput):Pr
  if(input.targetType==="purchase_invoice"&&(adv.partyType!=="supplier"||adv.direction!=="paid"))throw new Error("Only a paid supplier advance can be adjusted against a purchase invoice.");
  if(input.targetType==="lorry_hire"&&(adv.partyType!=="transporter"||adv.direction!=="paid"))throw new Error("Only a paid transporter advance can be adjusted against Lorry Hire.");
  if(expectedParty&&expectedParty!==adv.partyUid)throw new Error("The selected document does not belong to the advance party.");
- const outstanding=input.targetType==="lorry_hire"?getLorryHireOutstanding(target):roundCurrency(target.balanceDue??Math.max(0,target.totalAmount-(input.targetType==="sales_invoice"?(target.receivedAmount??0):(target.paidAmount??0))));
+ const outstanding=input.targetType==="lorry_hire"?getLorryHireOutstanding(target):input.targetType==="sales_invoice"?getSalesInvoiceAdjustedOutstanding(target as SalesInvoice,sales.map(x=>x.record)):roundCurrency(target.balanceDue??Math.max(0,target.totalAmount-(target.paidAmount??0)));
  if(amount>outstanding+.01)throw new Error("Advance adjustment exceeds the invoice outstanding balance.");
  const now=new Date().toISOString(),allocation:AdvanceAllocationRecord={uid:uid("aalloc"),createdAt:now,updatedAt:now,advanceUid:adv.uid,advanceNumber:adv.advanceNumber,partyType:adv.partyType,partyUid:adv.partyUid,targetType:input.targetType,targetUid:tr.uid,targetNumber:input.targetType==="lorry_hire"?target.voucherNumber:target.invoiceNumber,allocatedAmount:amount,allocationDate:input.allocationDate,status:"active",notes:input.notes?.trim()};
  const nextAdjusted=roundCurrency(adv.adjustedAmount+amount),nextAvailable=roundCurrency(Math.max(0,adv.originalAmount-nextAdjusted));
@@ -273,7 +273,7 @@ export async function applyCloudAdvanceToTarget(input:ApplyCloudAdvanceInput):Pr
  const ops:CloudBatchOperation[]=[
   {action:"create",table:"advanceAllocations",uid:allocation.uid,expectedRevision:0,record:allocation as any},
   {action:"update",table:"advances",uid:ar.uid,expectedRevision:ar.revision,record:updatedAdvance as any},
-  {action:"update",table:input.targetType==="sales_invoice"?"salesInvoices":input.targetType==="purchase_invoice"?"purchaseInvoices":"lorryHires",uid:tr.uid,expectedRevision:tr.revision,record:(input.targetType==="lorry_hire"?{...applyLorryHireAdvance(target,amount),updatedAt:now}:targetUpdate(input.targetType as "sales_invoice"|"purchase_invoice",tr as CloudRecord<SalesInvoice|PurchaseInvoice>,amount,now)) as any}
+  {action:"update",table:input.targetType==="sales_invoice"?"salesInvoices":input.targetType==="purchase_invoice"?"purchaseInvoices":"lorryHires",uid:tr.uid,expectedRevision:tr.revision,record:(input.targetType==="lorry_hire"?{...applyLorryHireAdvance(target,amount),updatedAt:now}:targetUpdate(input.targetType as "sales_invoice"|"purchase_invoice",tr as CloudRecord<SalesInvoice|PurchaseInvoice>,amount,now,input.targetType==="sales_invoice"?sales.map(x=>x.record):[])) as any}
  ];
  const al=audit(adv.uid,"advance","update","Adjusted ₹"+amount.toFixed(2)+" from "+adv.advanceNumber+" against "+(input.targetType==="lorry_hire"?target.voucherNumber:target.invoiceNumber)+".");
  ops.push({action:"create",table:"auditLogs",uid:al.uid,expectedRevision:0,record:al as any});
@@ -298,7 +298,7 @@ export async function reverseCloudAdvanceAllocation(allocationUid:string,reason:
  const ops:CloudBatchOperation[]=[
   {action:"update",table:"advanceAllocations",uid:row.uid,expectedRevision:row.revision,record:updatedAllocation as any},
   {action:"update",table:"advances",uid:ar.uid,expectedRevision:ar.revision,record:updatedAdvance as any},
-  {action:"update",table:allocation.targetType==="sales_invoice"?"salesInvoices":allocation.targetType==="purchase_invoice"?"purchaseInvoices":"lorryHires",uid:tr.uid,expectedRevision:tr.revision,record:(allocation.targetType==="lorry_hire"?{...reverseLorryHireAdvance(tr.record as LorryHireRecord,allocation.allocatedAmount),updatedAt:now}:targetUpdate(allocation.targetType,tr as CloudRecord<SalesInvoice|PurchaseInvoice>,-allocation.allocatedAmount,now)) as any}
+  {action:"update",table:allocation.targetType==="sales_invoice"?"salesInvoices":allocation.targetType==="purchase_invoice"?"purchaseInvoices":"lorryHires",uid:tr.uid,expectedRevision:tr.revision,record:(allocation.targetType==="lorry_hire"?{...reverseLorryHireAdvance(tr.record as LorryHireRecord,allocation.allocatedAmount),updatedAt:now}:targetUpdate(allocation.targetType,tr as CloudRecord<SalesInvoice|PurchaseInvoice>,-allocation.allocatedAmount,now,allocation.targetType==="sales_invoice"?sales.map(x=>x.record):[])) as any}
  ];
  const al=audit(adv.uid,"advance","cancel","Reversed advance adjustment ₹"+allocation.allocatedAmount.toFixed(2)+" on "+allocation.targetNumber+": "+reason.trim()+".");
  ops.push({action:"create",table:"auditLogs",uid:al.uid,expectedRevision:0,record:al as any});
