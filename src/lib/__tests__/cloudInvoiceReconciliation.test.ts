@@ -23,7 +23,7 @@ describe("cloud invoice reconciliation", () => {
 
   it("flags payment-to-invoice party mismatch and orphaned allocations", () => {
     const issues = reconcileCloudInvoices({
-      salesInvoices: [sales()], purchaseInvoices: [],
+      salesInvoices: [sales({ receivedAmount: 700 })], purchaseInvoices: [],
       payments: [payment({ partyType: "supplier", partyUid: "sup-2", allocations: [
         { invoiceUid: "si-1", invoiceNumber: "SI-001", targetType: "sales_invoice", allocatedAmount: 600 },
         { invoiceUid: "missing", invoiceNumber: "MISSING", targetType: "sales_invoice", allocatedAmount: 100 },
