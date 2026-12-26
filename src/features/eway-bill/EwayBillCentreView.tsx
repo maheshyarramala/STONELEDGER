@@ -694,6 +694,22 @@ export function EwayBillCentreView() {
                       <Input type="date" value={editPartA.docDate || ''} onChange={(e) => setEditPartA((p) => ({ ...p, docDate: e.target.value }))} />
                     </div>
                     <div className="space-y-1">
+                      <Label>IRN</Label>
+                      <Input
+                        value={editPartA.portalIrn || ''}
+                        onChange={(e) => setEditPartA((p) => ({ ...p, portalIrn: e.target.value.trim() }))}
+                        placeholder="Enter or edit IRN"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>Ack No</Label>
+                      <Input
+                        value={editPartA.portalAckNumber || ''}
+                        onChange={(e) => setEditPartA((p) => ({ ...p, portalAckNumber: e.target.value.trim() }))}
+                        placeholder="Enter or edit acknowledgement number"
+                      />
+                    </div>
+                    <div className="space-y-1">
                       <Label>Transaction Type</Label>
                       <SelectNative
                         value={String(editPartA.transactionType || 1)}

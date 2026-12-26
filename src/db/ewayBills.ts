@@ -21,6 +21,10 @@ import type {
   SalesInvoice,
 } from './types';
 
+const DEFAULT_EWB_IRN = '4e4dc17c4507d140508320e1865d84fbd0e5ea455406075fcb8e910e';
+const DEFAULT_EWB_ACK_NO = '1126314251560951';
+
+
 export const EWB_STATUS_LABELS: Record<EwbStatus, string> = {
   local_draft: 'Local Draft',
   locally_validated: 'Locally Validated',
@@ -135,6 +139,8 @@ export async function createEwbFromSalesInvoice(
         sourceSnapshotJson: JSON.stringify(inv),
         sourceSnapshotSealedAt: now,
         status: 'local_draft',
+        portalIrn: DEFAULT_EWB_IRN,
+        portalAckNumber: DEFAULT_EWB_ACK_NO,
         supplyType: 'O',
         subSupplyType: '1',
         reasonForTransport: 'Supply',
@@ -278,6 +284,8 @@ export async function createEwbFromDeliveryChallan(
         tripUid: dc.tripUid,
         dispatchUid: dc.dispatchUid,
         status: 'local_draft',
+        portalIrn: DEFAULT_EWB_IRN,
+        portalAckNumber: DEFAULT_EWB_ACK_NO,
         supplyType: 'O',
         subSupplyType: '8',
         subSupplyDesc: dc.reasonForMovement || 'Movement under Delivery Challan',
@@ -379,6 +387,8 @@ export async function createManualEwbDraft(
         schemaVersion: EWB_SCHEMA_VERSION,
         sourceType: 'standalone',
         status: 'local_draft',
+        portalIrn: partial.portalIrn ?? DEFAULT_EWB_IRN,
+        portalAckNumber: partial.portalAckNumber ?? DEFAULT_EWB_ACK_NO,
         supplyType: partial.supplyType ?? 'O',
         subSupplyType: partial.subSupplyType ?? '1',
         subSupplyDesc: partial.subSupplyDesc ?? '',
@@ -463,7 +473,7 @@ export async function saveEwbPartA(
       sourceSnapshotJson: existing.sourceSnapshotJson,
       sourceSnapshotSealedAt: existing.sourceSnapshotSealedAt,
       portalEwbNumber: existing.portalEwbNumber,
-      portalAckNumber: existing.portalAckNumber,
+      portalAckNumber: patch.portalAckNumber ?? existing.portalAckNumber,
       portalValidUpto: existing.portalValidUpto,
       updatedAt: now,
     };
