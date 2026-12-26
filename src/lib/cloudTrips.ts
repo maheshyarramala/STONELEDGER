@@ -125,7 +125,7 @@ export async function createCloudTrip(input: CreateCloudTripInput): Promise<Trip
     {action:"create" as const,table:"auditLogs" as const,uid:log.uid,record:{...log},expectedRevision:0 as const},
     ...relations.map(rel => ({action:"create" as const,table:"documentRelations" as const,uid:rel.uid,record:{...rel},expectedRevision:0 as const})),
   ];
-  if (currentSequence) ops.push({action:"update" as const,table:"documentSequences" as const,uid:currentSequence.uid,record:{...sequence},expectedRevision:currentSequence.revision});
+  if (currentSequence) ops.push({action:"update" as const,table:"documentSequences" as const,uid:currentSequence.uid,record:{...sequence,uid:sequenceKey},expectedRevision:currentSequence.revision});
   else ops.push({action:"create" as const,table:"documentSequences" as const,uid:sequenceKey,record:{...sequence,uid:sequenceKey},expectedRevision:0});
   await applyCloudBatch(ops);
   return record;
