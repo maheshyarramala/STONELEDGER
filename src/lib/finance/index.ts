@@ -192,7 +192,7 @@ export function reverseLorryHireAdvance(hire: LorryHireRecord, amount: number): 
   if (!Number.isFinite(value) || value <= 0) throw new Error('Advance reversal must be greater than zero.');
   const advancePaid = roundCurrency(Math.max(0, (hire.advancePaid ?? 0) - value));
   const balancePayable = roundCurrency(Math.max(0, (hire.balancePayable ?? getLorryHireOutstanding(hire)) + value));
-  return { ...hire, advancePaid, balancePayable, paymentStatus: advancePaid > 0.01 ? 'partial' : 'unpaid' };
+  return { ...hire, advancePaid, balancePayable, paymentStatus: balancePayable <= 0.01 ? 'paid' : balancePayable < roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax) - 0.01 ? 'partial' : 'unpaid' };
 }
 
 export function getLorryHireOutstanding(hire: LorryHireRecord): number {

@@ -97,7 +97,7 @@ export async function recordCloudPayment(input:RecordCloudPaymentInput):Promise<
   else {if(r.status==="cancelled")throw new Error("Expense is cancelled.");number=r.expenseNumber;outstanding=getExpenseOutstanding(r);}
   resolved.push({type:a.targetType,row,number,amount:roundCurrency(a.allocatedAmount),outstanding:roundCurrency(outstanding)});
  }
- const validation=validatePaymentAllocation({paymentAmount:amount,allocations:resolved.map(x=>({targetType:x.type,targetUid:x.row.uid,targetNumber:x.number,allocatedAmount:x.amount,eligibleOutstanding:x.outstanding})),allowUnallocatedAsAdvance:input.keepUnallocatedAsAdvance??true});
+ const validation=validatePaymentAllocation({paymentAmount:amount,allocations:resolved.map(x=>({targetType:x.type,targetUid:x.row.uid,targetNumber:x.number,allocatedAmount:x.amount,eligibleOutstanding:x.outstanding})),allowUnallocatedAsAdvance:input.paymentType==="transport_advance"?true:(input.keepUnallocatedAsAdvance??true)});
  if(!validation.ok)throw new Error(validation.errors[0]);
  if(input.partyType==="transporter"&&input.paymentType==="transporter_payment"&&(resolved.some(x=>x.type!=="lorry_hire")||validation.unallocatedAmount>.01||resolved.length===0))throw new Error("A transporter payment must be fully allocated to active Lorry Hire vouchers.");
  const seqType:DocumentSequenceType=input.partyType==="customer"&&direction==="received_from_customer"?"payment_receipt":input.partyType==="supplier"?"supplier_payment_voucher":input.partyType==="transporter"?"transporter_payment_voucher":"expense_voucher";

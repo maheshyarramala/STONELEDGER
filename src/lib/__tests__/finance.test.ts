@@ -203,7 +203,7 @@ describe('Bundle 6 Financial Calculation Engine', () => {
     const { isLorryHireEligibleForTransporterPayment, getLorryHireOutstanding } = await import('../finance');
     const hire = {
       uid: 'hire_1', createdAt: '2026-04-01T00:00:00Z', updatedAt: '2026-04-01T00:00:00Z',
-      voucherNumber: 'SL-LH/2026-27/0001', transporterUid: 'trans_1', status: 'posted',
+      voucherNumber: 'SL-LH/2026-27/0001', transporterUid: 'trans_1', status: 'confirmed',
       balancePayable: 8500, grandTotalPayable: 10000, totalPayableBeforeTax: 9500,
     } as any;
     expect(isLorryHireEligibleForTransporterPayment(hire, 'transporter_payment', 'trans_1')).toBe(true);
