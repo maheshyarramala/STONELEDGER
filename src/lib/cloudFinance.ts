@@ -6,6 +6,25 @@ import { applyCloudBatch, listAllCloudRecords, getCloudRecord, type CloudBatchOp
 
 type Seq = DocumentSequence & { uid: string };
 type TargetType = "sales_invoice" | "purchase_invoice" | "lorry_hire" | "expense";
+
+export function validateInvoiceAllocationParty(input: {
+ targetType: "sales_invoice" | "purchase_invoice";
+ paymentType: PaymentRecordType;
+ partyType: PaymentPartyType;
+ partyUid: string;
+ invoicePartyUid: string;
+}): void {
+ const expectedParty = input.targetType === "sales_invoice" ? "customer" : "supplier";
+ const allowedTypes: PaymentRecordType[] = input.targetType === "sales_invoice"
+  ? ["customer_receipt", "customer_advance"]
+  : ["supplier_payment", "supplier_advance"];
+ if (input.partyType !== expectedParty || input.partyUid !== input.invoicePartyUid || !allowedTypes.includes(input.paymentType)) {
+  throw new Error(input.targetType === "sales_invoice"
+   ? "Only a receipt or customer advance from the invoice's customer can be allocated to a sales invoice."
+   : "Only a supplier payment or supplier advance from the invoice's supplier can be allocated to a purchase invoice.");
+ }
+}
+
 export interface CloudPaymentAllocationInput { targetType: TargetType; targetUid: string; allocatedAmount: number; }
 export interface RecordCloudPaymentInput {
  paymentDate:string; paymentType:PaymentRecordType; partyType:PaymentPartyType; partyUid:string;
@@ -91,8 +110,8 @@ export async function recordCloudPayment(input:RecordCloudPaymentInput):Promise<
   const r=row.record as any;let number:string,outstanding:number;
   if(a.targetType==="expense"&&(input.partyType!=="supplier"||!isSupplierExpenseEligibleForPayment(r,input.paymentType,input.partyUid)))throw new Error("Only non-cancelled expenses explicitly linked to the selected supplier can be settled by a supplier payment.");
   if(a.targetType==="lorry_hire"&&(input.partyType!=="transporter"||!isLorryHireEligibleForTransporterPayment(r,input.paymentType,input.partyUid)))throw new Error("Only active Lorry Hire vouchers linked to the selected transporter can be settled.");
-  if(a.targetType==="sales_invoice"){if(!isFinalizedSalesInvoice(r))throw new Error("Sales invoice "+r.invoiceNumber+" is not finalized.");number=r.invoiceNumber;outstanding=r.balanceDue;}
-  else if(a.targetType==="purchase_invoice"){if(!isFinalizedPurchaseInvoice(r))throw new Error("Purchase invoice "+r.invoiceNumber+" is not eligible for settlement.");number=r.invoiceNumber;outstanding=r.balanceDue;}
+  if(a.targetType==="sales_invoice"){validateInvoiceAllocationParty({targetType:a.targetType,paymentType:input.paymentType,partyType:input.partyType,partyUid:input.partyUid,invoicePartyUid:r.customerUid});if(!isFinalizedSalesInvoice(r))throw new Error("Sales invoice "+r.invoiceNumber+" is not finalized.");number=r.invoiceNumber;outstanding=r.balanceDue;}
+  else if(a.targetType==="purchase_invoice"){validateInvoiceAllocationParty({targetType:a.targetType,paymentType:input.paymentType,partyType:input.partyType,partyUid:input.partyUid,invoicePartyUid:r.supplierUid});if(!isFinalizedPurchaseInvoice(r))throw new Error("Purchase invoice "+r.invoiceNumber+" is not eligible for settlement.");number=r.invoiceNumber;outstanding=r.balanceDue;}
   else if(a.targetType==="lorry_hire"){if(r.status==="cancelled")throw new Error("Lorry hire voucher is cancelled.");number=r.voucherNumber;outstanding=r.balancePayable;}
   else {if(r.status==="cancelled")throw new Error("Expense is cancelled.");number=r.expenseNumber;outstanding=getExpenseOutstanding(r);}
   resolved.push({type:a.targetType,row,number,amount:roundCurrency(a.allocatedAmount),outstanding:roundCurrency(outstanding)});
@@ -162,7 +181,7 @@ export async function reallocateCloudPayment(paymentUid:string,newAllocations:Cl
   const key=a.targetType+":"+a.targetUid;if(seen.has(key))throw new Error("A document can appear only once in a payment allocation.");seen.add(key);
   const row=(a.targetType==="sales_invoice"?sales:a.targetType==="purchase_invoice"?purchases:a.targetType==="expense"?expenses:hires).find(x=>x.uid===a.targetUid);if(!row)throw new Error("An allocation target is no longer available.");
   const r=row.record as any;
-  if(a.targetType==="sales_invoice"?!isFinalizedSalesInvoice(r):a.targetType==="purchase_invoice"?!isFinalizedPurchaseInvoice(r):a.targetType==="expense"?p.partyType!=="supplier"||!isSupplierExpenseEligibleForPayment(r,p.paymentType??"",p.partyUid):p.partyType!=="transporter"||p.paymentType!=="transporter_payment"||r.status==="cancelled"||r.transporterUid!==p.partyUid)throw new Error("An allocation target is not eligible for this payment party.");
+  if(a.targetType==="sales_invoice")validateInvoiceAllocationParty({targetType:a.targetType,paymentType:p.paymentType??"other_payment",partyType:p.partyType,partyUid:p.partyUid,invoicePartyUid:r.customerUid});\n  if(a.targetType==="purchase_invoice")validateInvoiceAllocationParty({targetType:a.targetType,paymentType:p.paymentType??"other_payment",partyType:p.partyType,partyUid:p.partyUid,invoicePartyUid:r.supplierUid});\n  if(a.targetType==="sales_invoice"?!isFinalizedSalesInvoice(r):a.targetType==="purchase_invoice"?!isFinalizedPurchaseInvoice(r):a.targetType==="expense"?p.partyType!=="supplier"||!isSupplierExpenseEligibleForPayment(r,p.paymentType??"",p.partyUid):p.partyType!=="transporter"||p.paymentType!=="transporter_payment"||r.status==="cancelled"||r.transporterUid!==p.partyUid)throw new Error("An allocation target is not eligible for this payment party.");
   const prior=delta.get(key)?.amount??0,paid=a.targetType==="sales_invoice"?(r.receivedAmount??0):(r.paidAmount??0);
   const outstanding=a.targetType==="expense"?roundCurrency(Math.max(0,getExpenseOutstanding(r)-prior)):a.targetType==="lorry_hire"?roundCurrency(Math.max(0,getLorryHireOutstanding(r)-prior)):roundCurrency(Math.max(0,r.totalAmount-(paid+prior))),amount=roundCurrency(a.allocatedAmount);
   if(amount<=0||amount>outstanding+.01)throw new Error("Allocation exceeds the restored outstanding balance for "+(a.targetType==="expense"?r.expenseNumber:a.targetType==="lorry_hire"?r.voucherNumber:r.invoiceNumber)+".");
