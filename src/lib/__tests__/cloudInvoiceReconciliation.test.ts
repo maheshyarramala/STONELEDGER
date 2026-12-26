@@ -385,7 +385,7 @@ describe("cloud invoice reconciliation", () => {
 
   it("prevents editing an expense total or paid amount while supplier allocations are active", () => {
     const current = { uid: "exp-protected", expenseNumber: "EXP-P", amount: 500, paidAmount: 200, vendorUid: "sup-1", vendorType: "supplier", status: "posted" } as ExpenseRecord;
-    const input = { expenseDate: "2026-12-26", category: "loading", categoryLabel: "Loading", description: "Updated description", amountBeforeGst: 500, gstTreatment: "none", paidAmount: 200, paymentMode: "bank", paidTo: "Supplier" } as SaveCloudExpenseInput;
+    const input = { expenseDate: "2026-12-26", category: "loading", categoryLabel: "Loading", description: "Updated description", amountBeforeGst: 500, gstTreatment: "none", paidAmount: 200, paymentMode: "bank_transfer", paidTo: "Supplier" } as SaveCloudExpenseInput;
     const allocation = { uid: "pa-protected", paymentUid: "pay-1", paymentRefNumber: "SPV-1", partyType: "supplier", partyUid: "sup-1", targetType: "expense", targetUid: current.uid, targetNumber: current.expenseNumber, allocatedAmount: 200, status: "active" } as PaymentAllocationRecord;
     expect(() => validateExpenseEditAgainstAllocations(current, { ...input, amountBeforeGst: 600 }, [allocation])).toThrow(/active supplier payment allocations/i);
     expect(() => validateExpenseEditAgainstAllocations(current, { ...input, paidAmount: 150 }, [allocation])).toThrow(/paid amount is controlled/i);
