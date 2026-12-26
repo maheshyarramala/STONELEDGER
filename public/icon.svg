@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="StoneLedger">
+  <rect width="512" height="512" rx="96" fill="#0F2442"/>
+  <rect x="32" y="32" width="448" height="448" rx="76" fill="#16325C" fill-opacity="0.45"/>
+  <path d="M112 192L256 120L400 192L256 264L112 192Z" fill="#FFFFFF"/>
+  <path d="M112 268L256 340L400 268" stroke="#DBEAFE" stroke-width="34" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+  <path d="M112 344L256 416L400 344" stroke="#60A5FA" stroke-width="34" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+</svg>

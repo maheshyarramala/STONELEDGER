@@ -1,0 +1,6 @@
+{
+  "name": "STONELEDGER",
+  "description": "Every Trip. Every Invoice. Every Rupee. Offline-first limestone supply, GST billing, transport, E-Way Bill preparation, and accounting ERP for Indian small businesses.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
