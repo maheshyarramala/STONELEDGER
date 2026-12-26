@@ -152,6 +152,8 @@ export function CloudFinanceReconciliation() {
     advanceAllocations: workspace.advanceAllocations,
     advances: workspace.advances,
     paymentAllocations: workspace.paymentAllocations,
+    expenses: workspace.expenses,
+    lorryHires: workspace.lorryHires,
   }) : [], [workspace]);
   const transporterSettlementIssues = React.useMemo(() => workspace ? reconcileCloudTransporterSettlements({ lorryHires: workspace.lorryHires, payments: workspace.payments, paymentAllocations: workspace.paymentAllocations, advances: workspace.advances, advanceAllocations: workspace.advanceAllocations, paymentEvents: workspace.paymentEvents }) : [], [workspace]);
   const allReconciliationIssues = [...reconciliationIssues, ...transporterSettlementIssues];
@@ -248,7 +250,7 @@ export function CloudFinanceReconciliation() {
               ))}
             </div>
           )}
-          <p className="text-xs text-muted-foreground">Checks compare invoice allocations and finalized invoice balances, customer and supplier advance allocations against their source balances and invoice parties, plus transporter payout and advance allocation rows against Lorry Hire voucher and advance balances. Drafts, cancelled documents, and reversed transactions are excluded; reversed rows are checked for reversal audit details. This is a diagnostic report; it does not alter accounting records.</p>
+          <p className="text-xs text-muted-foreground">Checks compare invoice allocations and balances, supplier expense settlements and Lorry Hire-linked expense sources, customer and supplier advance allocations, and transporter payouts against their source documents. Drafts, cancelled documents, and reversed transactions are excluded; reversed rows are checked for reversal audit details. This is a diagnostic report; it does not alter accounting records.</p>
         </CardContent>
       </Card>
 
