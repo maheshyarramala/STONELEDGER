@@ -595,7 +595,7 @@ export function PurchaseInvoicesPanel({
                   onChange={(val) => void loadFromPO(val)}
                   options={[{ value: '', label: 'Manual Entry (No linked PO)' }, ...poOptions]}
                   placeholder="Select PO to compare & auto-fill..."
-                  disabled={Boolean(editingId)}
+                  disabled={Boolean(editingUid)}
                 />
               </div>
               <div className="space-y-1.5">
