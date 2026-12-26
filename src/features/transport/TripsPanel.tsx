@@ -1,16 +1,9 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
-import { ArrowRightLeft, FileText, PackageCheck, Plus, Trash2 } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
-import {
-  deleteTrip,
-  recordTripDeliveryFulfillment,
-  saveTrip,
-  transitionTripStatus,
-} from '@/src/db/transport';
-import type { TransactionModel, Trip, TripStatus } from '@/src/db/types';
+import { ArrowRightLeft, FileText, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import type { BusinessProfile, Driver, PurchaseOrder, SalesOrder, TransactionModel, Trip, TripStatus, Transporter, Vehicle, Weighment } from '@/src/db/types';
+import { listAllCloudRecords } from '@/src/lib/cloudData';
+import { createCloudTrip, deleteCloudTrip, loadCloudTrips, transitionCloudTrip, type CloudTrip } from '@/src/lib/cloudTrips';
 import { formatDateIN, formatINR, getTodayISO } from '@/src/lib/format';
 import { ALLOWED_TRIP_TRANSITIONS, TRIP_STATUS_LABELS } from '@/src/lib/transport';
 import { generateTripSheetPdf } from '@/src/lib/pdf/transportPdf';
@@ -46,13 +39,6 @@ export function TripsPanel() {
   const [nextStatus, setNextStatus] = React.useState<TripStatus>('assigned');
   const [statusNote, setStatusNote] = React.useState('');
 
-  const [fulfillTrip, setFulfillTrip] = React.useState<Trip | null>(null);
-  const [dlvDate, setDlvDate] = React.useState(getTodayISO());
-  const [dlvQty, setDlvQty] = React.useState('');
-  const [shortQty, setShortQty] = React.useState('0');
-  const [excessQty, setExcessQty] = React.useState('0');
-  const [overrideAuth, setOverrideAuth] = React.useState(false);
-  const [overrideReason, setOverrideReason] = React.useState('');
 
   const [previewOpen, setPreviewOpen] = React.useState(false);
   const [previewBytes, setPreviewBytes] = React.useState<Uint8Array | null>(null);
@@ -77,12 +63,49 @@ export function TripsPanel() {
   const [estFreight, setEstFreight] = React.useState('0');
   const [notes, setNotes] = React.useState('');
 
-  const trips = useLiveQuery(() => db.trips.toArray(), []) ?? [];
-  const pos = useLiveQuery(() => db.purchaseOrders.toArray(), []) ?? [];
-  const sos = useLiveQuery(() => db.salesOrders.toArray(), []) ?? [];
-  const vehicles = useLiveQuery(() => db.vehicles.toArray(), []) ?? [];
-  const transporters = useLiveQuery(() => db.transporters.toArray(), []) ?? [];
-  const drivers = useLiveQuery(() => db.drivers.toArray(), []) ?? [];
+  const [tripRows, setTripRows] = React.useState<CloudTrip[]>([]);
+  const [pos, setPos] = React.useState<PurchaseOrder[]>([]);
+  const [sos, setSos] = React.useState<SalesOrder[]>([]);
+  const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
+  const [transporters, setTransporters] = React.useState<Transporter[]>([]);
+  const [drivers, setDrivers] = React.useState<Driver[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const refresh = React.useCallback(async (quiet = false) => {
+    if (quiet) setRefreshing(true); else setLoading(true);
+    try {
+      const [tripData, purchaseOrders, salesOrders, vehicleRows, transporterRows, driverRows] = await Promise.all([
+        loadCloudTrips(),
+        listAllCloudRecords<PurchaseOrder>('purchaseOrders'),
+        listAllCloudRecords<SalesOrder>('salesOrders'),
+        listAllCloudRecords<Vehicle>('vehicles'),
+        listAllCloudRecords<Transporter>('transporters'),
+        listAllCloudRecords<Driver>('drivers'),
+      ]);
+      setTripRows(tripData);
+      setPos(purchaseOrders.map((row) => row.record));
+      setSos(salesOrders.map((row) => row.record));
+      setVehicles(vehicleRows.map((row) => row.record));
+      setTransporters(transporterRows.map((row) => row.record));
+      setDrivers(driverRows.map((row) => row.record));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to load transport trips from the cloud.');
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, []);
+  React.useEffect(() => { void refresh(); }, [refresh]);
+  React.useEffect(() => {
+    const onFocus = () => { if (document.visibilityState === 'visible') void refresh(true); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+    };
+  }, [refresh]);
+  const trips = React.useMemo(() => tripRows.map((row) => row.record), [tripRows]);
 
   const openCreate = () => {
     setLoadingDate(getTodayISO());
@@ -107,7 +130,7 @@ export function TripsPanel() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await saveTrip({
+      await createCloudTrip({
         loadingDate,
         transactionModel: txModel,
         purchaseOrderUid: poUid || undefined,
@@ -126,8 +149,9 @@ export function TripsPanel() {
         freightAmount: Number(estFreight) || 0,
         notes,
       });
-      toast.success('Trip created.');
+      toast.success('Trip created in cloud.');
       setModalOpen(false);
+      await refresh(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create trip.');
     }
@@ -136,8 +160,11 @@ export function TripsPanel() {
   const handleTransition = async () => {
     if (!statusTrip) return;
     try {
-      await transitionTripStatus(statusTrip.id!, nextStatus, statusNote);
-      toast.success(`Trip moved to ${TRIP_STATUS_LABELS[nextStatus]}.`);
+      const row = tripRows.find((item) => item.uid === statusTrip.uid);
+      if (!row) throw new Error('Trip revision unavailable. Refresh and retry.');
+      await transitionCloudTrip(row, nextStatus, statusNote);
+      toast.success(`Trip moved to ${TRIP_STATUS_LABELS[nextStatus]} in cloud.`);
+      await refresh(true);
       setStatusTrip(null);
       setStatusNote('');
     } catch (err) {
@@ -145,31 +172,15 @@ export function TripsPanel() {
     }
   };
 
-  const handleFulfill = async () => {
-    if (!fulfillTrip) return;
-    try {
-      await recordTripDeliveryFulfillment({
-        tripId: fulfillTrip.id!,
-        eventDate: dlvDate,
-        deliveredQuantity: Number(dlvQty) || 0,
-        shortQuantity: Number(shortQty) || 0,
-        excessQuantity: Number(excessQty) || 0,
-        overrideAuthorized: overrideAuth,
-        overrideReason,
-      });
-      toast.success('Delivery recorded & linked order quantities updated atomically.');
-      setFulfillTrip(null);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Delivery recording failed.');
-    }
-  };
-
   const openPdf = async (t: Trip) => {
     try {
-      const [biz, wgs] = await Promise.all([
-        getActiveBusinessProfile(db),
-        db.weighments.where('tripUid').equals(t.uid).toArray(),
+      const [profiles, weighments] = await Promise.all([
+        listAllCloudRecords<BusinessProfile>('businessProfiles'),
+        listAllCloudRecords<Weighment>('weighments'),
       ]);
+      const biz = profiles.map((row) => row.record).find((profile) => profile.isActive);
+      if (!biz) throw new Error('No active business profile is available in the cloud.');
+      const wgs = weighments.map((row) => row.record).filter((item) => item.tripUid === t.uid);
       const bytes = await generateTripSheetPdf(t, wgs, biz);
       setPreviewTitle(`Trip Sheet — ${t.tripNumber}`);
       setPreviewFile(`${t.tripNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
@@ -182,8 +193,11 @@ export function TripsPanel() {
 
   const handleDelete = async (t: Trip) => {
     try {
-      await deleteTrip(t.id!);
-      toast.success('Trip deleted.');
+      const row = tripRows.find((item) => item.uid === t.uid);
+      if (!row) throw new Error('Trip revision unavailable. Refresh and retry.');
+      await deleteCloudTrip(row);
+      toast.success('Trip deleted from cloud.');
+      await refresh(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Cannot delete trip.');
     }
@@ -228,6 +242,9 @@ export function TripsPanel() {
               </option>
             ))}
           </SelectNative>
+          <Button type="button" variant="outline" size="sm" onClick={() => void refresh(true)} disabled={refreshing} title="Refresh cloud data">
+            <RefreshCw className="h-4 w-4" />
+          </Button>
           <Button type="button" onClick={openCreate}>
             <Plus className="h-4 w-4" />
             New Trip
@@ -235,7 +252,9 @@ export function TripsPanel() {
         </div>
       </CardHeader>
       <CardContent className="px-0 pb-0">
-        {filtered.length === 0 ? (
+        {loading ? (
+          <div className="border-t border-border px-4 py-10 text-center text-sm text-muted-foreground">Loading cloud trips…</div>
+        ) : filtered.length === 0 ? (
           <div className="border-t border-border px-4 py-10 text-center text-sm text-muted-foreground">
             No trips recorded yet. Create a trip to link a lorry to an order.
           </div>
@@ -304,25 +323,6 @@ export function TripsPanel() {
                           }}
                         >
                           <ArrowRightLeft className="h-3.5 w-3.5" />
-                        </Button>
-                      )}
-                      {t.status !== 'cancelled' && t.status !== 'completed' && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          title="Record Delivery & Sync Order"
-                          onClick={() => {
-                            setFulfillTrip(t);
-                            setDlvDate(getTodayISO());
-                            setDlvQty(String(t.loadedQuantity || t.expectedQuantity || ''));
-                            setShortQty('0');
-                            setExcessQty('0');
-                            setOverrideAuth(false);
-                            setOverrideReason('');
-                          }}
-                        >
-                          <PackageCheck className="h-3.5 w-3.5" />
                         </Button>
                       )}
                       <Button type="button" variant="ghost" size="sm" onClick={() => void openPdf(t)}>
@@ -492,53 +492,6 @@ export function TripsPanel() {
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setStatusTrip(null)}>Cancel</Button>
             <Button type="button" onClick={() => void handleTransition()}>Update Status</Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      {/* Delivery Fulfillment Sync Dialog */}
-      <Dialog open={Boolean(fulfillTrip)} onOpenChange={(o) => !o && setFulfillTrip(null)}>
-        <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>Record Trip Delivery — {fulfillTrip?.tripNumber}</DialogTitle>
-            <DialogDescription>
-              Atomically updates linked PO/SO remaining quantities with duplicate &amp; over-delivery protection.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-3">
-            <div className="space-y-1">
-              <Label>Delivery Date</Label>
-              <Input type="date" value={dlvDate} onChange={(e) => setDlvDate(e.target.value)} />
-            </div>
-            <div className="grid grid-cols-3 gap-2">
-              <div className="space-y-1">
-                <Label>Delivered</Label>
-                <Input type="number" step="0.001" value={dlvQty} onChange={(e) => setDlvQty(e.target.value)} />
-              </div>
-              <div className="space-y-1">
-                <Label>Short</Label>
-                <Input type="number" step="0.001" value={shortQty} onChange={(e) => setShortQty(e.target.value)} />
-              </div>
-              <div className="space-y-1">
-                <Label>Excess</Label>
-                <Input type="number" step="0.001" value={excessQty} onChange={(e) => setExcessQty(e.target.value)} />
-              </div>
-            </div>
-            <label className="flex items-center gap-2 text-xs">
-              <input type="checkbox" checked={overrideAuth} onChange={(e) => setOverrideAuth(e.target.checked)} />
-              Authorize over-delivery override (requires reason)
-            </label>
-            {overrideAuth && (
-              <Input
-                placeholder="Override reason (min 5 chars) *"
-                value={overrideReason}
-                onChange={(e) => setOverrideReason(e.target.value)}
-              />
-            )}
-          </div>
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setFulfillTrip(null)}>Cancel</Button>
-            <Button type="button" onClick={() => void handleFulfill()}>Confirm Delivery</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
