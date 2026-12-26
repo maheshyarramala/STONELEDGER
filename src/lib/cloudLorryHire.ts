@@ -100,7 +100,7 @@ export function removeLorryHireTripCosts(trip: Trip, hire: LorryHireRecord): Tri
   lorryHireUid: undefined,
  };
 }
-\nexport async function cancelCloudLorryHire(current:CloudLorryHire,reason:string):Promise<LorryHireRecord>{
+export async function cancelCloudLorryHire(current:CloudLorryHire,reason:string):Promise<LorryHireRecord>{
  const note=reason.trim();if(note.length<5)throw new Error("Enter a cancellation reason of at least 5 characters.");
  const [payments,advances,trips,relations]=await Promise.all([
   listAllCloudRecords<{targetType:string;targetUid:string;status:string}>("paymentAllocations"),
