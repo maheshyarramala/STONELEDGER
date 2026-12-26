@@ -94,8 +94,8 @@ export async function changeCloudPurchaseOrderStatus(
       : "Confirmed PO " + order.orderNumber,
   );
   await applyCloudBatch([
-    { action: "update", table: "purchaseOrders", uid: order.uid, record: updated, expectedRevision: current.revision },
-    { action: "create", table: "auditLogs", uid: audit.uid, record: audit, expectedRevision: 0 },
+    { action: "update", table: "purchaseOrders", uid: order.uid, record: { ...updated }, expectedRevision: current.revision },
+    { action: "create", table: "auditLogs", uid: audit.uid, record: { ...audit }, expectedRevision: 0 },
   ]);
   return updated;
 }
@@ -127,8 +127,8 @@ export async function changeCloudSalesOrderStatus(
       : "Confirmed SO " + order.orderNumber,
   );
   await applyCloudBatch([
-    { action: "update", table: "salesOrders", uid: order.uid, record: updated, expectedRevision: current.revision },
-    { action: "create", table: "auditLogs", uid: audit.uid, record: audit, expectedRevision: 0 },
+    { action: "update", table: "salesOrders", uid: order.uid, record: { ...updated }, expectedRevision: current.revision },
+    { action: "create", table: "auditLogs", uid: audit.uid, record: { ...audit }, expectedRevision: 0 },
   ]);
   return updated;
 }
@@ -149,7 +149,7 @@ export async function deleteCloudPurchaseOrder(current: CloudPurchaseOrder): Pro
   const audit = makeAudit("purchaseOrder", order.uid, "delete", "Deleted draft PO " + order.orderNumber);
   await applyCloudBatch([
     { action: "delete", table: "purchaseOrders", uid: order.uid, expectedRevision: current.revision },
-    { action: "create", table: "auditLogs", uid: audit.uid, record: audit, expectedRevision: 0 },
+    { action: "create", table: "auditLogs", uid: audit.uid, record: { ...audit }, expectedRevision: 0 },
   ]);
 }
 
@@ -169,6 +169,6 @@ export async function deleteCloudSalesOrder(current: CloudSalesOrder): Promise<v
   const audit = makeAudit("salesOrder", order.uid, "delete", "Deleted draft SO " + order.orderNumber);
   await applyCloudBatch([
     { action: "delete", table: "salesOrders", uid: order.uid, expectedRevision: current.revision },
-    { action: "create", table: "auditLogs", uid: audit.uid, record: audit, expectedRevision: 0 },
+    { action: "create", table: "auditLogs", uid: audit.uid, record: { ...audit }, expectedRevision: 0 },
   ]);
 }
