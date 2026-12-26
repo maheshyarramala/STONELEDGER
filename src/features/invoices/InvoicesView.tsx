@@ -4,7 +4,9 @@ import type { ModuleId } from '@/src/config/navigation';
 import type {
   AppSettings,
   BusinessProfile,
+  Customer,
   Product,
+  SalesOrder,
   PurchaseOrder,
   Supplier,
 } from '@/src/db/types';
@@ -12,6 +14,7 @@ import { Button } from '@/src/components/ui/button';
 import { listAllCloudRecords } from '@/src/lib/cloudData';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/src/components/ui/tabs';
 import { PurchaseInvoicesPanel } from './PurchaseInvoicesPanel';
+import { SalesDocumentPanel } from './SalesDocumentPanel';
 
 interface InvoicesViewProps {
   settings: AppSettings;
@@ -23,17 +26,21 @@ export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
   const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
   const [products, setProducts] = React.useState<Product[]>([]);
   const [purchaseOrders, setPurchaseOrders] = React.useState<PurchaseOrder[]>([]);
+  const [customers, setCustomers] = React.useState<Customer[]>([]);
+  const [salesOrders, setSalesOrders] = React.useState<SalesOrder[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
 
   const refreshCloudMasters = React.useCallback(async () => {
     setLoadError(null);
     try {
-      const [profileRows, supplierRows, productRows, purchaseOrderRows] = await Promise.all([
+      const [profileRows, supplierRows, productRows, purchaseOrderRows, customerRows, salesOrderRows] = await Promise.all([
         listAllCloudRecords<BusinessProfile>('businessProfiles'),
         listAllCloudRecords<Supplier>('suppliers'),
         listAllCloudRecords<Product>('products'),
         listAllCloudRecords<PurchaseOrder>('purchaseOrders'),
+        listAllCloudRecords<Customer>('customers'),
+        listAllCloudRecords<SalesOrder>('salesOrders'),
       ]);
       const profiles = profileRows.map((row) => row.record);
       setBusinessProfile(
@@ -43,6 +50,8 @@ export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
       setSuppliers(supplierRows.map((row) => row.record));
       setProducts(productRows.map((row) => row.record));
       setPurchaseOrders(purchaseOrderRows.map((row) => row.record));
+      setCustomers(customerRows.map((row) => row.record));
+      setSalesOrders(salesOrderRows.map((row) => row.record));
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : 'Unable to load invoice master data from the central database.');
       throw error;
@@ -113,17 +122,11 @@ export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
         </TabsList>
 
         <TabsContent value="tax">
-          <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
-            <strong>Tax Invoices are temporarily unavailable during cloud migration.</strong>
-            <p className="mt-1">This workflow still uses the legacy local invoice engine. It will be reopened after cloud finalization, immutable snapshots, numbering, invoice-to-order allocation and audit history are migrated and verified.</p>
-          </div>
+          <SalesDocumentPanel mode="tax_invoice" settings={settings} businessProfile={businessProfile} customers={customers} suppliers={suppliers} products={products} salesOrders={salesOrders} />
         </TabsContent>
 
         <TabsContent value="proforma">
-          <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
-            <strong>Proforma Invoices are temporarily unavailable during cloud migration.</strong>
-            <p className="mt-1">The cloud workflow for draft numbering, issue, conversion to tax invoice and document relationships is not yet complete.</p>
-          </div>
+          <SalesDocumentPanel mode="proforma_invoice" settings={settings} businessProfile={businessProfile} customers={customers} suppliers={suppliers} products={products} salesOrders={salesOrders} />
         </TabsContent>
 
         <TabsContent value="purchase">
