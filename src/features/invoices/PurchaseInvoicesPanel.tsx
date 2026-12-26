@@ -232,7 +232,7 @@ export function PurchaseInvoicesPanel({
     setPlaceOfSupplyStateCode(
       po.placeOfSupplyStateCode || businessProfile?.address.stateCode || ''
     );
-    const prev = await getCloudPurchaseOrderInvoicedQuantities(po.uid, { excludeInvoiceUid: excludeUid });
+    const prev = await getCloudPurchaseOrderInvoicedQuantities(po.uid, excludeUid);
     setPrevInvoicedByLine(prev);
 
     const nextLines: GstLineInput[] = po.items.map((item) => {
@@ -273,7 +273,7 @@ export function PurchaseInvoicesPanel({
     setPrevInvoicedByLine({});
     setLines([
       {
-        id: createUid('li'),
+        id: 'li_' + crypto.randomUUID().replace(/-/g, ''),
         productUid: '',
         productName: '',
         description: '',
@@ -290,7 +290,7 @@ export function PurchaseInvoicesPanel({
   };
 
   const openEdit = async (rec: PurchaseInvoice) => {
-    setEditingId(rec.id);
+    setEditingUid(rec.uid);
     setPurchaseOrderUid(rec.purchaseOrderUid ?? '');
     setSupplierUid(rec.supplierUid);
     setSupplierInvoiceNumber(rec.supplierInvoiceNumber);
@@ -307,9 +307,7 @@ export function PurchaseInvoicesPanel({
     setNotes(rec.notes);
     if (rec.purchaseOrderUid) {
       setPrevInvoicedByLine(
-        await getPurchaseOrderInvoicedQuantities(rec.purchaseOrderUid, {
-          excludeInvoiceUid: rec.uid,
-        })
+        await getCloudPurchaseOrderInvoicedQuantities(rec.purchaseOrderUid, rec.uid)
       );
     } else {
       setPrevInvoicedByLine({});
@@ -590,7 +588,7 @@ export function PurchaseInvoicesPanel({
         <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
-              {editingId ? 'Edit Purchase Invoice Record' : 'Record Supplier Purchase Invoice'}
+              {editingUid ? 'Edit Purchase Invoice Record' : 'Record Supplier Purchase Invoice'}
             </DialogTitle>
             <DialogDescription>
               Stores the supplier&apos;s original invoice reference and compares values against any
