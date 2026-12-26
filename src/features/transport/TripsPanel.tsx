@@ -1,6 +1,6 @@
 import React from 'react';
 import { toast } from 'sonner';
-import { ArrowRightLeft, FileText, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { ArrowRightLeft, FileText, PackageCheck, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { BusinessProfile, Driver, PurchaseOrder, SalesOrder, TransactionModel, Trip, TripStatus, Transporter, Vehicle, Weighment } from '@/src/db/types';
 import { listAllCloudRecords } from '@/src/lib/cloudData';
 import { createCloudTrip, deleteCloudTrip, loadCloudTrips, transitionCloudTrip, type CloudTrip } from '@/src/lib/cloudTrips';
@@ -224,7 +224,7 @@ export function TripsPanel() {
         <div>
           <CardTitle>Trips ({filtered.length})</CardTitle>
           <CardDescription>
-            Multiple trips per order with partial loading, delivery reconciliation, and lifecycle audit.
+            Cloud-backed trip management. Delivery reconciliation will return after its cloud fulfilment workflow is migrated.
           </CardDescription>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -325,6 +325,9 @@ export function TripsPanel() {
                           <ArrowRightLeft className="h-3.5 w-3.5" />
                         </Button>
                       )}
+                      <Button type="button" variant="ghost" size="sm" disabled title="Cloud delivery fulfilment is the next migration step">
+                        <PackageCheck className="h-3.5 w-3.5" />
+                      </Button>
                       <Button type="button" variant="ghost" size="sm" onClick={() => void openPdf(t)}>
                         <FileText className="h-3.5 w-3.5" />
                       </Button>
