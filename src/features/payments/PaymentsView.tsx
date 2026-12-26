@@ -8,7 +8,7 @@ import {
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
-import { loadCloudPaymentWorkspace, recordCloudPayment, type CloudPaymentAllocationInput } from '@/src/lib/cloudFinance';
+import { loadCloudPaymentWorkspace, recordCloudPayment, reallocateCloudPayment, reverseCloudPayment, type CloudPaymentAllocationInput } from '@/src/lib/cloudFinance';
 import {
   buildTransporterPayableSummaries,
   isFinalizedPurchaseInvoice,
@@ -359,9 +359,14 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
       })
       .filter((x): x is CloudPaymentAllocationInput => x !== null);
 
-    void allocList;
-    toast.error('Payment reallocation is being migrated to the central database. No local changes were made.');
-    setReallocTarget(null);
+    try {
+      await reallocateCloudPayment(reallocTarget.uid, allocList, reallocReason);
+      await refreshCloudData();
+      toast.success('Payment allocations updated in the central database.');
+      setReallocTarget(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to reallocate payment.');
+    }
   };
 
   const handleConfirmReverse = async () => {
@@ -370,8 +375,21 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
       toast.error('Enter a reason (minimum 5 characters).');
       return;
     }
-    toast.error('Reversal is not enabled until the complete cloud reversal workflow is verified. No local changes were made.');
-    setReverseState(null);
+    if (reverseState.kind !== 'payment') {
+      toast.error('Advance-allocation and opening-balance reversals are not yet enabled in the central database.');
+      setReverseState(null);
+      return;
+    }
+    const target = data?.payments.find((p) => p.id === reverseState.id || p.referenceNumber === reverseState.label);
+    if (!target) { toast.error('Payment not found. Refresh and retry.'); return; }
+    try {
+      await reverseCloudPayment(target.uid, reverseReason);
+      await refreshCloudData();
+      toast.success('Payment reversed in the central database.');
+      setReverseState(null);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to reverse payment.');
+    }
   };
 
   const handleAdjustAdvance = async () => {
