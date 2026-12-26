@@ -1,15 +1,8 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { AlertTriangle, Ban, Eye, FileText, Lock, Plus } from 'lucide-react';
-import { createUid, db } from '@/src/db/database';
 import { INDIAN_STATES } from '@/src/db/indianStates';
 import {
-  cancelPurchaseInvoice,
-  finalizePurchaseInvoice,
-  getDocumentStatusLabel,
-  getPurchaseOrderInvoicedQuantities,
-  savePurchaseInvoiceDraft,
 } from '@/src/db/invoices';
 import type {
   AppSettings,
@@ -20,8 +13,19 @@ import type {
   PurchaseOrder,
   Supplier,
   TransactionModel,
+  Vehicle,
+  Transporter,
 } from '@/src/db/types';
 import { formatDateIN, formatINR, getTodayISO, roundWeight } from '@/src/lib/format';
+import { listAllCloudRecords, type CloudRecord } from '@/src/lib/cloudData';
+import {
+  cancelCloudPurchaseInvoice,
+  finalizeCloudPurchaseInvoice,
+  getCloudPurchaseOrderInvoicedQuantities,
+  loadCloudPurchaseInvoiceRecords,
+  saveCloudPurchaseInvoiceDraft,
+} from '@/src/lib/cloudPurchaseInvoices';
+import { loadCloudOrderAudit } from '@/src/lib/cloudOrders';
 import {
   calculateGstDocument,
   detectPurchaseOrderMismatches,
@@ -55,6 +59,18 @@ import {
 } from '@/src/components/ui/table';
 import { Textarea } from '@/src/components/ui/textarea';
 
+function getDocumentStatusLabel(status: PurchaseInvoice['status']): string {
+  switch (status) {
+    case 'draft': return 'Draft';
+    case 'finalized': return 'Finalized';
+    case 'paid': return 'Paid';
+    case 'partially_paid': return 'Partially Paid';
+    case 'cancelled': return 'Cancelled';
+    case 'converted': return 'Converted';
+    default: return status;
+  }
+}
+
 interface PurchaseInvoicesPanelProps {
   settings: AppSettings;
   businessProfile?: BusinessProfile;
@@ -73,7 +89,7 @@ export function PurchaseInvoicesPanel({
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState('all');
   const [formOpen, setFormOpen] = React.useState(false);
-  const [editingId, setEditingId] = React.useState<number | undefined>(undefined);
+  const [editingUid, setEditingUid] = React.useState<string | undefined>(undefined);
 
   const [purchaseOrderUid, setPurchaseOrderUid] = React.useState('');
   const [supplierUid, setSupplierUid] = React.useState('');
@@ -107,16 +123,49 @@ export function PurchaseInvoicesPanel({
   const [previewFile, setPreviewFile] = React.useState('');
   const [previewBytes, setPreviewBytes] = React.useState<Uint8Array | null>(null);
 
-  const records = useLiveQuery(async (): Promise<PurchaseInvoice[]> => {
-    const all = await db.purchaseInvoices.toArray();
-    return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const [records, setRecords] = React.useState<PurchaseInvoice[]>([]);
+  const [recordRows, setRecordRows] = React.useState<CloudRecord<PurchaseInvoice>[]>([]);
+  const [detailLogs, setDetailLogs] = React.useState<AuditLogEntry[]>([]);
+  const [savedVehicles, setSavedVehicles] = React.useState<Vehicle[]>([]);
+  const [savedTransporters, setSavedTransporters] = React.useState<Transporter[]>([]);
+  const [cloudLoading, setCloudLoading] = React.useState(true);
+  const [cloudError, setCloudError] = React.useState<string | null>(null);
+
+  const refreshCloudRecords = React.useCallback(async () => {
+    setCloudError(null);
+    try {
+      const [invoiceRows, vehicles, transporters] = await Promise.all([
+        loadCloudPurchaseInvoiceRecords(),
+        listAllCloudRecords<Vehicle>('vehicles'),
+        listAllCloudRecords<Transporter>('transporters'),
+      ]);
+      setRecordRows(invoiceRows);
+      setRecords(invoiceRows.map((row) => row.record));
+      setSavedVehicles(vehicles.map((row) => row.record));
+      setSavedTransporters(transporters.map((row) => row.record));
+    } catch (error) {
+      setCloudError(error instanceof Error ? error.message : 'Unable to load purchase invoices from the central database.');
+      throw error;
+    } finally {
+      setCloudLoading(false);
+    }
   }, []);
 
-  const detailLogs = useLiveQuery(async (): Promise<AuditLogEntry[]> => {
-    if (!detailDoc) return [];
-    const logs = await db.auditLogs.where('entityUid').equals(detailDoc.uid).toArray();
-    return logs.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-  }, [detailDoc?.uid]);
+  React.useEffect(() => {
+    void refreshCloudRecords().catch(() => undefined);
+  }, [refreshCloudRecords]);
+
+  React.useEffect(() => {
+    let active = true;
+    if (!detailDoc) {
+      setDetailLogs([]);
+      return;
+    }
+    loadCloudOrderAudit(detailDoc.uid)
+      .then((logs) => { if (active) setDetailLogs(logs); })
+      .catch((error) => { if (active) toast.error(error instanceof Error ? error.message : 'Unable to load audit history.'); });
+    return () => { active = false; };
+  }, [detailDoc?.uid, records]);
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -183,13 +232,13 @@ export function PurchaseInvoicesPanel({
     setPlaceOfSupplyStateCode(
       po.placeOfSupplyStateCode || businessProfile?.address.stateCode || ''
     );
-    const prev = await getPurchaseOrderInvoicedQuantities(po.uid, { excludeInvoiceUid: excludeUid });
+    const prev = await getCloudPurchaseOrderInvoicedQuantities(po.uid, { excludeInvoiceUid: excludeUid });
     setPrevInvoicedByLine(prev);
 
     const nextLines: GstLineInput[] = po.items.map((item) => {
       const rem = Math.max(0, roundWeight(item.quantity - (prev[item.id] ?? 0)));
       return {
-        id: createUid('li'),
+        id: 'li_' + crypto.randomUUID().replace(/-/g, ''),
         productUid: item.productUid,
         productName: item.productName,
         description: item.description,
@@ -208,7 +257,7 @@ export function PurchaseInvoicesPanel({
   };
 
   const openCreate = () => {
-    setEditingId(undefined);
+    setEditingUid(undefined);
     setPurchaseOrderUid('');
     setSupplierUid('');
     setSupplierInvoiceNumber('');
@@ -292,8 +341,9 @@ export function PurchaseInvoicesPanel({
     }
     setBusy(true);
     try {
-      const saved = await savePurchaseInvoiceDraft({
-        id: editingId,
+      const current = editingUid ? recordRows.find((row) => row.record.uid === editingUid) : undefined;
+      if (editingUid && !current) throw new Error('This draft has changed or was removed in the cloud. Refresh and reopen it.');
+      const saved = await saveCloudPurchaseInvoiceDraft({
         supplierInvoiceNumber,
         supplierInvoiceDate,
         invoiceDate,
@@ -308,14 +358,15 @@ export function PurchaseInvoicesPanel({
         roundOffEnabled,
         notes,
         entrySource: purchaseOrderUid ? 'from_po' : 'manual',
-      });
+      }, current);
+      await refreshCloudRecords();
       toast.success(
         `Saved supplier bill record ${saved.invoiceNumber}${
           saved.hasMismatch ? ` (${saved.mismatches?.length ?? 0} PO mismatch warning(s))` : ''
         }`
       );
       setFormOpen(false);
-      if (detailDoc?.id === saved.id) setDetailDoc(saved);
+      if (detailDoc?.uid === saved.uid) setDetailDoc(saved);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save supplier bill.');
     } finally {
@@ -324,18 +375,21 @@ export function PurchaseInvoicesPanel({
   };
 
   const handleFinalize = async () => {
-    if (!finalizeTarget?.id) return;
+    if (!finalizeTarget) return;
     setBusy(true);
     try {
-      const finalized = await finalizePurchaseInvoice(finalizeTarget.id, {
+      const current = recordRows.find((row) => row.record.uid === finalizeTarget.uid);
+      if (!current) throw new Error('Purchase invoice is no longer available. Refresh and retry.');
+      const finalized = await finalizeCloudPurchaseInvoice(current, {
         acknowledgeMismatch: ackMismatch,
         mismatchNote,
       });
+      await refreshCloudRecords();
       toast.success(`Finalized purchase record ${finalized.invoiceNumber}`);
       setFinalizeTarget(null);
       setAckMismatch(false);
       setMismatchNote('');
-      if (detailDoc?.id === finalized.id) setDetailDoc(finalized);
+      if (detailDoc?.uid === finalized.uid) setDetailDoc(finalized);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to finalize.');
     } finally {
@@ -344,14 +398,17 @@ export function PurchaseInvoicesPanel({
   };
 
   const handleCancel = async () => {
-    if (!cancelTarget?.id) return;
+    if (!cancelTarget) return;
     setBusy(true);
     try {
-      const updated = await cancelPurchaseInvoice(cancelTarget.id, cancelReason);
+      const current = recordRows.find((row) => row.record.uid === cancelTarget.uid);
+      if (!current) throw new Error('Purchase invoice is no longer available. Refresh and retry.');
+      const updated = await cancelCloudPurchaseInvoice(current, cancelReason);
+      await refreshCloudRecords();
       toast.success(`Cancelled ${updated.invoiceNumber}`);
       setCancelTarget(null);
       setCancelReason('');
-      if (detailDoc?.id === updated.id) setDetailDoc(updated);
+      if (detailDoc?.uid === updated.uid) setDetailDoc(updated);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to cancel.');
     } finally {
@@ -387,6 +444,17 @@ export function PurchaseInvoicesPanel({
 
   return (
     <div className="space-y-4">
+      {cloudError && (
+        <Card>
+          <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-destructive">{cloudError}</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => void refreshCloudRecords().catch(() => undefined)}>
+              Retry cloud connection
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+      {cloudLoading && <p className="text-sm text-muted-foreground">Loading purchase invoices from the central database…</p>}
       <div className="rounded-md border border-border bg-muted/40 px-4 py-2.5 text-xs text-muted-foreground">
         <strong>Purchase Invoice Records</strong> log supplier-issued bills for inward limestone
         purchases and compare them against your PO. StoneLedger never generates a sales tax invoice
@@ -443,7 +511,9 @@ export function PurchaseInvoicesPanel({
               </TableRow>
             </TableHeader>
             <TableBody>
-              {filtered.length === 0 ? (
+              {cloudLoading ? (
+                <TableRow><TableCell colSpan={9} className="py-10 text-center text-muted-foreground">Loading central records…</TableCell></TableRow>
+              ) : filtered.length === 0 ? (
                 <TableRow>
                   <TableCell colSpan={10} className="py-10 text-center text-sm text-muted-foreground">
                     No purchase invoice records entered yet.
