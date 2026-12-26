@@ -195,7 +195,7 @@ export function reconcileCloudTransporterSettlements(input: { lorryHires: LorryH
   }
   const reference=externalReference(payment);
   if(reference){
-   const key=payment.mode+":"+reference.toLowerCase().replace(/\\s+/g,"");
+   const key=payment.mode+":"+reference.toLowerCase().replace(/\s+/g,"");
    referenceGroups.set(key,[...(referenceGroups.get(key)??[]),payment]);
   }
   const events=eventsByPayment.get(payment.uid)??[];
@@ -213,7 +213,7 @@ export function reconcileCloudTransporterSettlements(input: { lorryHires: LorryH
  for(const group of referenceGroups.values()){
   if(group.length<2) continue;
   const first=group[0];
-  issues.push({id:"transporter-payment-reference-duplicate:"+first.mode+":"+externalReference(first).toLowerCase().replace(/\\s+/g,""),severity:"warning",documentType:"payment",documentUid:first.uid,documentNumber:first.referenceNumber,amount:money(group.reduce((sum,p)=>sum+p.amount,0)),message:"The same external bank, UPI or cheque reference is recorded on multiple active transporter payments."});
+  issues.push({id:"transporter-payment-reference-duplicate:"+first.mode+":"+externalReference(first).toLowerCase().replace(/\s+/g,""),severity:"warning",documentType:"payment",documentUid:first.uid,documentNumber:first.referenceNumber,amount:money(group.reduce((sum,p)=>sum+p.amount,0)),message:"The same external bank, UPI or cheque reference is recorded on multiple active transporter payments."});
  }
  for(const payment of transporterPayments.filter(x=>!activePayment(x))){
   const events=eventsByPayment.get(payment.uid)??[];
