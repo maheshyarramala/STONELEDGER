@@ -79,6 +79,7 @@ interface TargetDocOption {
 export function PaymentsView({ settings }: PaymentsViewProps) {
   const [activeTab, setActiveTab] = React.useState('payments');
   const [search, setSearch] = React.useState('');
+  const [statementTransporterUid, setStatementTransporterUid] = React.useState<string | null>(null);
 
   // Record Payment Dialog
   const [payOpen, setPayOpen] = React.useState(false);
@@ -536,6 +537,30 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
 
   const supplierPayments = filteredPayments.filter((p) => p.partyType === 'supplier');
   const transporterPayments = filteredPayments.filter((p) => p.partyType === 'transporter');
+  const statementTransporter = transporterSummaries.find((t) => t.transporterUid === statementTransporterUid);
+  const transporterStatement = React.useMemo(() => {
+    if (!data || !statementTransporterUid) return null;
+    const uid = statementTransporterUid;
+    return {
+      hires: data.lorryHires.filter((h) => h.transporterUid === uid && h.status !== 'cancelled').sort((a,b) => a.hireDate.localeCompare(b.hireDate)),
+      payments: data.payments.filter((p) => p.partyType === 'transporter' && p.partyUid === uid && p.status !== 'reversed' && p.status !== 'cancelled').sort((a,b) => a.paymentDate.localeCompare(b.paymentDate)),
+      advances: data.advances.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.status !== 'reversed' && a.status !== 'cancelled').sort((a,b) => a.advanceDate.localeCompare(b.advanceDate)),
+      adjustments: data.advanceAllocations.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.targetType === 'lorry_hire').sort((a,b) => a.allocationDate.localeCompare(b.allocationDate)),
+      openingBalances: data.openingBalances.filter((o) => o.accountType === 'transporter' && o.partyUid === uid && o.status === 'active').sort((a,b) => a.effectiveDate.localeCompare(b.effectiveDate)),
+    };
+  }, [data, statementTransporterUid]);
+  const exportTransporterStatement = () => {
+    if (!statementTransporter || !transporterStatement) return;
+    const rows: string[][] = [['Date','Entry Type','Reference','Description','Amount (INR)','Status']];
+    for (const h of transporterStatement.hires) rows.push([h.hireDate,'Lorry Hire',h.voucherNumber,`${h.vehicleNumberSnapshot} · ${h.originLocation} to ${h.destinationLocation}`,String(h.grandTotalPayable ?? h.totalPayableBeforeTax),h.paymentStatus]);
+    for (const p of transporterStatement.payments) rows.push([p.paymentDate,'Transporter Payout',p.referenceNumber,`${p.mode} · ${p.bankOrUpiRef ?? ''}`,String(p.amount),p.status ?? 'posted']);
+    for (const a of transporterStatement.advances) rows.push([a.advanceDate,'Transport Advance',a.advanceNumber,`Original ${a.originalAmount}; adjusted ${a.adjustedAmount}; available ${a.availableBalance}`,String(a.originalAmount),a.status]);
+    for (const a of transporterStatement.adjustments) rows.push([a.allocationDate,'Advance Adjustment',a.advanceNumber,`Against ${a.targetNumber}`,String(a.allocatedAmount),a.status]);
+    for (const o of transporterStatement.openingBalances) rows.push([o.effectiveDate,'Opening Balance',o.financialYear,`${o.sourceDescription} · ${o.balanceType.toUpperCase()}`,String(o.amount),o.status]);
+    const csv = rows.map((row) => row.map((v) => `"${String(v).replace(/"/g,'""')}"`).join(',')).join('\\r\\n');
+    const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
+    const link = document.createElement('a'); link.href=url; link.download=`transporter_statement_${statementTransporterUid}_${getTodayISO()}.csv`; link.click(); URL.revokeObjectURL(url);
+  };
 
   return (
     <div className="space-y-5">
@@ -798,6 +823,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
                         <TableCell className="text-right font-mono text-xs tabular-nums">{formatINR(t.totalAdvancesPaid)}</TableCell>
                         <TableCell className="text-right font-mono text-xs font-semibold tabular-nums text-amber-700">{formatINR(t.balancePayable)}</TableCell>
                         <TableCell className="pr-5 text-right">
+                          <Button type="button" size="sm" variant="ghost" onClick={() => setStatementTransporterUid(t.transporterUid)}>Statement</Button>
                           {t.balancePayable > 0.01 && !t.transporterUid.startsWith('direct::') && (
                             <Button type="button" size="sm" variant="outline" onClick={() => openRecordModal('transporter_payment', t.transporterUid)}>
                               Pay Balance
@@ -1395,6 +1421,32 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
               <Button type="submit" disabled={!obConfirmed}>Save Opening Balance</Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(statementTransporterUid)} onOpenChange={(open) => !open && setStatementTransporterUid(null)}>
+        <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader><DialogTitle>{statementTransporter?.transporterName ?? 'Transporter'} — Account Statement</DialogTitle><DialogDescription>Central cloud records. Voucher balances, payouts, advances and opening balances are listed separately to prevent double-counting.</DialogDescription></DialogHeader>
+          {transporterStatement && statementTransporter && <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Hire Vouchers</p><p className="font-mono font-semibold">{transporterStatement.hires.length}</p></div>
+              <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Total Freight</p><p className="font-mono font-semibold">{formatINR(statementTransporter.totalPayable)}</p></div>
+              <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Outstanding Payable</p><p className="font-mono font-semibold text-amber-700">{formatINR(statementTransporter.balancePayable)}</p></div>
+              <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Available Advance</p><p className="font-mono font-semibold text-emerald-700">{formatINR(statementTransporter.availableAdvance)}</p></div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold text-sm">Lorry Hire Vouchers</h3><Button type="button" size="sm" variant="outline" onClick={exportTransporterStatement}><FileText className="h-4 w-4"/>Export detailed CSV</Button></div>
+            <div className="max-h-56 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Voucher</TableHead><TableHead>Date</TableHead><TableHead>Vehicle / Route</TableHead><TableHead className="text-right">Payable</TableHead><TableHead className="text-right">Advance Paid</TableHead><TableHead className="text-right">Balance</TableHead></TableRow></TableHeader><TableBody>
+              {transporterStatement.hires.map(h=><TableRow key={h.uid}><TableCell className="font-mono text-xs">{h.voucherNumber}</TableCell><TableCell className="text-xs">{formatDateIN(h.hireDate)}</TableCell><TableCell className="text-xs">{h.vehicleNumberSnapshot}<div className="text-muted-foreground">{h.originLocation} → {h.destinationLocation}</div></TableCell><TableCell className="text-right font-mono text-xs">{formatINR(h.grandTotalPayable ?? h.totalPayableBeforeTax)}</TableCell><TableCell className="text-right font-mono text-xs">{formatINR(h.advancePaid ?? 0)}</TableCell><TableCell className="text-right font-mono text-xs">{formatINR(h.balancePayable ?? 0)}</TableCell></TableRow>)}
+              {transporterStatement.hires.length===0 && <TableRow><TableCell colSpan={6} className="text-center text-sm text-muted-foreground">No Lorry Hire vouchers.</TableCell></TableRow>}
+            </TableBody></Table></div>
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className="space-y-2"><h3 className="font-semibold text-sm">Payout History ({transporterStatement.payments.length})</h3><div className="max-h-44 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Date / Voucher</TableHead><TableHead className="text-right">Amount</TableHead></TableRow></TableHeader><TableBody>{transporterStatement.payments.map(p=><TableRow key={p.uid}><TableCell className="text-xs">{formatDateIN(p.paymentDate)}<div className="font-mono">{p.referenceNumber}</div></TableCell><TableCell className="text-right font-mono text-xs">{formatINR(p.amount)}</TableCell></TableRow>)}{transporterStatement.payments.length===0 && <TableRow><TableCell colSpan={2} className="text-center text-xs text-muted-foreground">No payouts.</TableCell></TableRow>}</TableBody></Table></div></div>
+              <div className="space-y-2"><h3 className="font-semibold text-sm">Transport Advances ({transporterStatement.advances.length})</h3><div className="max-h-44 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Date / Advance</TableHead><TableHead className="text-right">Available</TableHead></TableRow></TableHeader><TableBody>{transporterStatement.advances.map(a=><TableRow key={a.uid}><TableCell className="text-xs">{formatDateIN(a.advanceDate)}<div className="font-mono">{a.advanceNumber}</div></TableCell><TableCell className="text-right font-mono text-xs">{formatINR(a.availableBalance)}</TableCell></TableRow>)}{transporterStatement.advances.length===0 && <TableRow><TableCell colSpan={2} className="text-center text-xs text-muted-foreground">No advances.</TableCell></TableRow>}</TableBody></Table></div></div>
+            </div>
+            <div className="space-y-2"><h3 className="font-semibold text-sm">Advance Adjustments ({transporterStatement.adjustments.length})</h3><div className="max-h-40 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Date</TableHead><TableHead>Advance → Lorry Hire</TableHead><TableHead className="text-right">Amount</TableHead><TableHead>Status</TableHead></TableRow></TableHeader><TableBody>{transporterStatement.adjustments.map(a=><TableRow key={a.uid}><TableCell className="text-xs">{formatDateIN(a.allocationDate)}</TableCell><TableCell className="font-mono text-xs">{a.advanceNumber} → {a.targetNumber}</TableCell><TableCell className="text-right font-mono text-xs">{formatINR(a.allocatedAmount)}</TableCell><TableCell className="text-xs">{a.status}</TableCell></TableRow>)}{transporterStatement.adjustments.length===0 && <TableRow><TableCell colSpan={4} className="text-center text-xs text-muted-foreground">No advance adjustments.</TableCell></TableRow>}</TableBody></Table></div></div>
+            <div className="space-y-2"><h3 className="font-semibold text-sm">Opening Balances ({transporterStatement.openingBalances.length})</h3>{transporterStatement.openingBalances.length===0 ? <p className="text-xs text-muted-foreground">No confirmed opening balance recorded.</p> : transporterStatement.openingBalances.map(o=><div key={o.uid} className="flex flex-wrap justify-between gap-2 rounded-md border p-3 text-sm"><span>{formatDateIN(o.effectiveDate)} · FY {o.financialYear} · {o.balanceType.toUpperCase()} · {o.sourceDescription}</span><strong className="font-mono">{formatINR(o.amount)}</strong></div>)}</div>
+          </div>}
+          <DialogFooter><Button type="button" variant="outline" onClick={()=>setStatementTransporterUid(null)}>Close</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 
