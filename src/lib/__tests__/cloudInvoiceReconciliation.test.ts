@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reconcileCloudInvoices, reconcileCloudTransporterSettlements } from "../cloudInvoiceReconciliation";
-import type { PaymentRecord, PurchaseInvoice, SalesInvoice, AdvanceRecord, AdvanceAllocationRecord } from "@/src/db/types";
+import type { PaymentRecord, PaymentEventRecord, PurchaseInvoice, SalesInvoice, AdvanceRecord, AdvanceAllocationRecord } from "@/src/db/types";
 
 const sales = (overrides: Partial<SalesInvoice> = {}) => ({
   uid: "si-1", invoiceNumber: "SI-001", documentKind: "tax_invoice", status: "finalized",
@@ -132,9 +132,9 @@ describe("cloud invoice reconciliation", () => {
 
   it("reconciles Lorry Hire balances against active payout and advance allocation rows", () => {
     const hire = { uid:"lh-1", voucherNumber:"LHV-001", status:"confirmed", transporterUid:"tr-1", grandTotalPayable:1000, advancePaid:200, balancePayable:300 } as any;
-    const payout = { uid:"pay-t", referenceNumber:"TPV-001", status:"posted", partyType:"transporter", paymentType:"transporter_payment", partyUid:"tr-1", amount:500 } as PaymentRecord;
+    const payout = { uid:"pay-t", referenceNumber:"TPV-001", status:"posted", partyType:"transporter", paymentType:"transporter_payment", partyUid:"tr-1", amount:500, mode:"cash" } as PaymentRecord;
     const advance = { uid:"adv-t", advanceNumber:"ADV-T", status:"partially_adjusted", partyType:"transporter", direction:"paid", partyUid:"tr-1", originalAmount:500, adjustedAmount:200, availableBalance:300 } as AdvanceRecord;
-    const issues = reconcileCloudTransporterSettlements({ lorryHires:[hire], payments:[payout], paymentAllocations:[{uid:"pa-1",paymentUid:"pay-t",paymentRefNumber:"TPV-001",targetType:"lorry_hire",targetUid:"lh-1",partyType:"transporter",partyUid:"tr-1",allocatedAmount:500,status:"active"} as any], advances:[advance], advanceAllocations:[{uid:"aa-t",advanceUid:"adv-t",advanceNumber:"ADV-T",targetType:"lorry_hire",targetUid:"lh-1",partyType:"transporter",partyUid:"tr-1",allocatedAmount:200,status:"active"} as any] });
+    const issues = reconcileCloudTransporterSettlements({ lorryHires:[hire], payments:[payout], paymentAllocations:[{uid:"pa-1",paymentUid:"pay-t",paymentRefNumber:"TPV-001",targetType:"lorry_hire",targetUid:"lh-1",partyType:"transporter",partyUid:"tr-1",allocatedAmount:500,status:"active"} as any], advances:[advance], advanceAllocations:[{uid:"aa-t",advanceUid:"adv-t",advanceNumber:"ADV-T",targetType:"lorry_hire",targetUid:"lh-1",partyType:"transporter",partyUid:"tr-1",allocatedAmount:200,status:"active"} as any], paymentEvents:[{uid:"evt-created",paymentUid:"pay-t",paymentRefNumber:"TPV-001",eventType:"created",amount:500,summary:"Created",actor:"StoneLedger"} as PaymentEventRecord] });
     expect(issues).toEqual([]);
   });
   it("flags transporter payout party mismatches and voucher settlement drift", () => {
@@ -214,5 +214,34 @@ describe("cloud invoice reconciliation", () => {
     expect(issues.some(x=>x.id.startsWith("transporter-duplicate-allocation:"))).toBe(false);
     expect(issues.some(x=>x.id==="transporter-payment-overallocated:"+payment.uid)).toBe(false);
     expect(issues.some(x=>x.id==="transporter-payment-underallocated:"+payment.uid)).toBe(false);
+  });
+
+  it("flags missing non-cash references and duplicate external transporter payment references", () => {
+    const one = {uid:"pay-ref-1",referenceNumber:"TPV-REF-1",status:"posted",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-1",amount:200,mode:"upi",upiRef:"UPI-123"} as PaymentRecord;
+    const two = {uid:"pay-ref-2",referenceNumber:"TPV-REF-2",status:"posted",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-1",amount:300,mode:"upi",upiRef:"upi-123"} as PaymentRecord;
+    const missing = {uid:"pay-ref-missing",referenceNumber:"TPV-REF-3",status:"posted",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-1",amount:100,mode:"bank_transfer"} as PaymentRecord;
+    const issues = reconcileCloudTransporterSettlements({lorryHires:[],payments:[one,two,missing],paymentAllocations:[],advances:[],advanceAllocations:[]});
+    expect(issues.some(x=>x.id==="transporter-payment-reference-duplicate:upi:upi-123")).toBe(true);
+    expect(issues.some(x=>x.id==="transporter-payment-reference-missing:pay-ref-missing")).toBe(true);
+  });
+
+  it("checks transporter payment creation event amount and reference consistency", () => {
+    const payment = {uid:"pay-event",referenceNumber:"TPV-EVENT",status:"posted",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-1",amount:750,mode:"bank_transfer",bankOrUpiRef:"NEFT-777"} as PaymentRecord;
+    const events = [
+      {uid:"evt-event-created",paymentUid:payment.uid,paymentRefNumber:"TPV-EVENT",eventType:"created",amount:700,summary:"Created",actor:"StoneLedger"},
+      {uid:"evt-event-wrong-ref",paymentUid:payment.uid,paymentRefNumber:"TPV-OLD",eventType:"allocated",amount:50,summary:"Allocated",actor:"StoneLedger"},
+    ] as PaymentEventRecord[];
+    const issues = reconcileCloudTransporterSettlements({lorryHires:[],payments:[payment],paymentAllocations:[],advances:[],advanceAllocations:[],paymentEvents:events});
+    expect(issues.some(x=>x.id==="transporter-payment-created-event-amount:evt-event-created"&&x.amount===50)).toBe(true);
+    expect(issues.some(x=>x.id==="transporter-payment-event-reference:evt-event-wrong-ref")).toBe(true);
+  });
+
+  it("flags active transporter payments with reversal events and missing event history", () => {
+    const active = {uid:"pay-active-event",referenceNumber:"TPV-ACTIVE",status:"posted",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-1",amount:100,mode:"cash"} as PaymentRecord;
+    const events = [{uid:"evt-reversed-active",paymentUid:active.uid,paymentRefNumber:active.referenceNumber,eventType:"reversed",amount:100,summary:"Reversed",actor:"StoneLedger"}] as PaymentEventRecord[];
+    const issues = reconcileCloudTransporterSettlements({lorryHires:[],payments:[active],paymentAllocations:[],advances:[],advanceAllocations:[],paymentEvents:events});
+    expect(issues.some(x=>x.id==="transporter-payment-active-terminal-event:evt-reversed-active")).toBe(true);
+    const legacyIssues = reconcileCloudTransporterSettlements({lorryHires:[],payments:[active],paymentAllocations:[],advances:[],advanceAllocations:[]});
+    expect(legacyIssues.some(x=>x.id==="transporter-payment-events-missing:"+active.uid&&x.severity==="warning")).toBe(true);
   });
 });
