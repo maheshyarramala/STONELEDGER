@@ -71,8 +71,8 @@ export async function loadCloudPaymentWorkspace(){
 }
 export async function recordCloudPayment(input:RecordCloudPaymentInput):Promise<{payment:PaymentRecord;receipt?:ReceiptRecord;advance?:AdvanceRecord}>{
  const amount=roundCurrency(input.amount);if(!Number.isFinite(amount)||amount<=0)throw new Error("Payment amount must be greater than zero.");
- const unsupported=(input.allocations??[]).find(x=>x.targetType==="lorry_hire"||x.targetType==="expense");
- if(unsupported)throw new Error("Transport voucher and expense settlement are not enabled yet; those dependent modules must be cloud-backed first.");
+ const unsupported=(input.allocations??[]).find(x=>x.targetType==="lorry_hire");
+ if(unsupported)throw new Error("Transporter settlement is not enabled until the Lorry Hire payment workflow is fully cloud-backed.");
  if(input.partyType==="transporter")throw new Error("Transporter payouts are not enabled until Lorry Hire and transporter payment workflows are fully cloud-backed.");
  const fy=getFinancialYear(input.paymentDate),now=new Date().toISOString();
  const direction:PaymentRecord["direction"]=input.paymentType==="customer_receipt"||input.paymentType==="customer_advance"?"received_from_customer":input.paymentType==="supplier_payment"||input.paymentType==="supplier_advance"?"paid_to_supplier":input.paymentType==="transporter_payment"||input.paymentType==="transport_advance"?"paid_to_transporter":input.paymentType==="refund_to_customer"?"refund_paid":input.paymentType==="refund_from_supplier"?"refund_received":"paid_other";
@@ -88,6 +88,7 @@ export async function recordCloudPayment(input:RecordCloudPaymentInput):Promise<
  for(const a of (input.allocations??[]).filter(x=>roundCurrency(x.allocatedAmount)>0)){
   const row=tables[a.targetType].find(x=>x.uid===a.targetUid);if(!row)throw new Error("An allocation target is no longer available. Refresh and retry.");
   const r=row.record as any;let number:string,outstanding:number;
+  if(a.targetType==="expense"&&(input.partyType!=="supplier"||input.paymentType!=="supplier_payment"||r.vendorType!=="supplier"||r.vendorUid!==input.partyUid))throw new Error("Only expenses explicitly linked to the selected supplier can be settled by a supplier payment.");
   if(a.targetType==="sales_invoice"){if(!isFinalizedSalesInvoice(r))throw new Error("Sales invoice "+r.invoiceNumber+" is not finalized.");number=r.invoiceNumber;outstanding=r.balanceDue;}
   else if(a.targetType==="purchase_invoice"){if(!isFinalizedPurchaseInvoice(r))throw new Error("Purchase invoice "+r.invoiceNumber+" is not eligible for settlement.");number=r.invoiceNumber;outstanding=r.balanceDue;}
   else if(a.targetType==="lorry_hire"){if(r.status==="cancelled")throw new Error("Lorry hire voucher is cancelled.");number=r.voucherNumber;outstanding=r.balancePayable;}
@@ -133,9 +134,9 @@ export async function recordCloudPayment(input:RecordCloudPaymentInput):Promise<
 
 export async function reallocateCloudPayment(paymentUid:string,newAllocations:CloudPaymentAllocationInput[],reason:string):Promise<PaymentRecord>{
  if(reason.trim().length<5)throw new Error("Provide a reallocation reason (minimum 5 characters).");
- const [payments,allocRows,sales,purchases,advances,receipts]=await Promise.all([
+ const [payments,allocRows,sales,purchases,expenses,advances,receipts]=await Promise.all([
   listAllCloudRecords<PaymentRecord>("payments"),listAllCloudRecords<PaymentAllocationRecord>("paymentAllocations"),
-  listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices"),
+  listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices"),listAllCloudRecords<ExpenseRecord>("expenses"),
   listAllCloudRecords<AdvanceRecord>("advances"),listAllCloudRecords<ReceiptRecord>("receipts")
  ]);
  const pr=payments.find(x=>x.uid===paymentUid);if(!pr)throw new Error("Payment not found.");
@@ -144,22 +145,23 @@ export async function reallocateCloudPayment(paymentUid:string,newAllocations:Cl
  const adv=p.linkedAdvanceUid?advances.find(x=>x.uid===p.linkedAdvanceUid):undefined;
  if(adv&&adv.record.adjustedAmount>.01)throw new Error("Reverse the linked advance allocations before reallocating this payment.");
  const active=allocRows.filter(x=>x.record.paymentUid===paymentUid&&x.record.status==="active");
- const delta=new Map<string,{row:CloudRecord<SalesInvoice|PurchaseInvoice>;type:"sales_invoice"|"purchase_invoice";amount:number}>();
+ const delta=new Map<string,{row:CloudRecord<SalesInvoice|PurchaseInvoice|ExpenseRecord>;type:"sales_invoice"|"purchase_invoice"|"expense";amount:number}>();
  for(const a of active){
-  if(a.record.targetType!=="sales_invoice"&&a.record.targetType!=="purchase_invoice")throw new Error("This payment includes a target module that is not yet cloud-backed.");
-  const type=a.record.targetType,row=(type==="sales_invoice"?sales:purchases).find(x=>x.uid===a.record.targetUid);
+  if(a.record.targetType!=="sales_invoice"&&a.record.targetType!=="purchase_invoice"&&a.record.targetType!=="expense")throw new Error("This payment includes a target module that is not yet cloud-backed.");
+  const type=a.record.targetType,row=(type==="sales_invoice"?sales:type==="purchase_invoice"?purchases:expenses).find(x=>x.uid===a.record.targetUid);
   if(!row)throw new Error("An existing allocation target is missing.");
   const key=type+":"+row.uid,entry=delta.get(key)??{row,type,amount:0};entry.amount-=a.record.allocatedAmount;delta.set(key,entry);
  }
- const resolved:Array<{row:CloudRecord<SalesInvoice|PurchaseInvoice>;type:"sales_invoice"|"purchase_invoice";number:string;amount:number}>=[];
+ const resolved:Array<{row:CloudRecord<SalesInvoice|PurchaseInvoice|ExpenseRecord>;type:"sales_invoice"|"purchase_invoice"|"expense";number:string;amount:number}>=[];
  const seen=new Set<string>();
  for(const a of newAllocations.filter(x=>roundCurrency(x.allocatedAmount)>0)){
-  if(a.targetType!=="sales_invoice"&&a.targetType!=="purchase_invoice")throw new Error("Only cloud-backed sales and purchase invoices can currently be allocated.");
+  if(a.targetType!=="sales_invoice"&&a.targetType!=="purchase_invoice"&&a.targetType!=="expense")throw new Error("Only cloud-backed sales invoices, purchase invoices and supplier-linked expenses can currently be allocated.");
   const key=a.targetType+":"+a.targetUid;if(seen.has(key))throw new Error("A document can appear only once in a payment allocation.");seen.add(key);
-  const row=(a.targetType==="sales_invoice"?sales:purchases).find(x=>x.uid===a.targetUid);if(!row)throw new Error("An allocation target is no longer available.");
-  const r=row.record as any;if(a.targetType==="sales_invoice"?!isFinalizedSalesInvoice(r):!isFinalizedPurchaseInvoice(r))throw new Error("An allocation target is not a finalized invoice.");
+  const row=(a.targetType==="sales_invoice"?sales:a.targetType==="purchase_invoice"?purchases:expenses).find(x=>x.uid===a.targetUid);if(!row)throw new Error("An allocation target is no longer available.");
+  const r=row.record as any;
+  if(a.targetType==="sales_invoice"?!isFinalizedSalesInvoice(r):a.targetType==="purchase_invoice"?!isFinalizedPurchaseInvoice(r):r.status==="cancelled"||p.partyType!=="supplier"||r.vendorType!=="supplier"||r.vendorUid!==p.partyUid)throw new Error("An allocation target is not eligible for this payment party.");
   const prior=delta.get(key)?.amount??0,paid=a.targetType==="sales_invoice"?(r.receivedAmount??0):(r.paidAmount??0);
-  const outstanding=roundCurrency(Math.max(0,r.totalAmount-(paid+prior))),amount=roundCurrency(a.allocatedAmount);
+  const outstanding=roundCurrency(Math.max(0,(a.targetType==="expense"?r.amount:r.totalAmount)-(paid+prior))),amount=roundCurrency(a.allocatedAmount);
   if(amount<=0||amount>outstanding+.01)throw new Error("Allocation exceeds the restored outstanding balance for "+r.invoiceNumber+".");
   resolved.push({row,type:a.targetType,number:r.invoiceNumber,amount});
   const entry=delta.get(key)??{row,type:a.targetType,amount:0};entry.amount+=amount;delta.set(key,entry);
@@ -167,7 +169,7 @@ export async function reallocateCloudPayment(paymentUid:string,newAllocations:Cl
  const total=roundCurrency(resolved.reduce((s,x)=>s+x.amount,0));if(total>p.amount+.01)throw new Error("Allocated total exceeds the payment amount.");
  const now=new Date().toISOString(),ops:CloudBatchOperation[]=[];
  for(const a of active)ops.push({action:"update",table:"paymentAllocations",uid:a.uid,expectedRevision:a.revision,record:{...a.record,status:"reversed",reversedAt:now,reversalReason:"Reallocated: "+reason.trim(),updatedAt:now} as any});
- for(const entry of delta.values())if(Math.abs(entry.amount)>.005)ops.push({action:"update",table:entry.type==="sales_invoice"?"salesInvoices":"purchaseInvoices",uid:entry.row.uid,expectedRevision:entry.row.revision,record:targetUpdate(entry.type,entry.row,entry.amount,now) as any});
+ for(const entry of delta.values())if(Math.abs(entry.amount)>.005)ops.push({action:"update",table:entry.type==="sales_invoice"?"salesInvoices":entry.type==="purchase_invoice"?"purchaseInvoices":"expenses",uid:entry.row.uid,expectedRevision:entry.row.revision,record:targetUpdate(entry.type,entry.row,entry.amount,now) as any});
  const entries:PaymentAllocationEntry[]=resolved.map(x=>({invoiceUid:x.row.uid,invoiceNumber:x.number,allocatedAmount:x.amount,targetType:x.type}));
  for(const x of resolved){const a:PaymentAllocationRecord={uid:uid("palloc"),createdAt:now,updatedAt:now,paymentUid,paymentRefNumber:p.referenceNumber,partyType:p.partyType,partyUid:p.partyUid,targetType:x.type,targetUid:x.row.uid,targetNumber:x.number,allocatedAmount:x.amount,allocationDate:now.slice(0,10),status:"active"};ops.push({action:"create",table:"paymentAllocations",uid:a.uid,expectedRevision:0,record:a as any});}
  const updated:PaymentRecord={...p,allocations:entries,allocatedAmount:total,unallocatedAmount:roundCurrency(p.amount-total),updatedAt:now};
@@ -181,10 +183,10 @@ export async function reallocateCloudPayment(paymentUid:string,newAllocations:Cl
 
 export async function reverseCloudPayment(paymentUid:string,reason:string):Promise<PaymentRecord>{
  if(reason.trim().length<5)throw new Error("Provide a reversal reason (minimum 5 characters).");
- const [payments,allocRows,advances,receipts,sales,purchases]=await Promise.all([
+ const [payments,allocRows,advances,receipts,sales,purchases,expenses]=await Promise.all([
   listAllCloudRecords<PaymentRecord>("payments"),listAllCloudRecords<PaymentAllocationRecord>("paymentAllocations"),
   listAllCloudRecords<AdvanceRecord>("advances"),listAllCloudRecords<ReceiptRecord>("receipts"),
-  listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices")
+  listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices"),listAllCloudRecords<ExpenseRecord>("expenses")
  ]);
  const pr=payments.find(x=>x.uid===paymentUid);if(!pr)throw new Error("Payment not found.");
  const p=pr.record;if(p.status==="reversed"||p.status==="cancelled")throw new Error("Payment is already reversed or cancelled.");
@@ -193,14 +195,14 @@ export async function reverseCloudPayment(paymentUid:string,reason:string):Promi
  const now=new Date().toISOString(),ops:CloudBatchOperation[]=[];
  if(adv)ops.push({action:"update",table:"advances",uid:adv.uid,expectedRevision:adv.revision,record:{...adv.record,status:"reversed",availableBalance:0,reversalReason:reason.trim(),reversedAt:now,updatedAt:now} as any});
  const active=allocRows.filter(x=>x.record.paymentUid===paymentUid&&x.record.status==="active");
- const deltas=new Map<string,{row:CloudRecord<SalesInvoice|PurchaseInvoice>;type:"sales_invoice"|"purchase_invoice";amount:number}>();
+ const deltas=new Map<string,{row:CloudRecord<SalesInvoice|PurchaseInvoice|ExpenseRecord>;type:"sales_invoice"|"purchase_invoice"|"expense";amount:number}>();
  for(const a of active){
-  if(a.record.targetType!=="sales_invoice"&&a.record.targetType!=="purchase_invoice")throw new Error("This payment touches a module that is not yet cloud-backed; reversal is blocked.");
-  const type=a.record.targetType,row=(type==="sales_invoice"?sales:purchases).find(x=>x.uid===a.record.targetUid);if(!row)throw new Error("An allocated invoice is missing.");
+  if(a.record.targetType!=="sales_invoice"&&a.record.targetType!=="purchase_invoice"&&a.record.targetType!=="expense")throw new Error("This payment touches a module that is not yet cloud-backed; reversal is blocked.");
+  const type=a.record.targetType,row=(type==="sales_invoice"?sales:type==="purchase_invoice"?purchases:expenses).find(x=>x.uid===a.record.targetUid);if(!row)throw new Error("An allocated invoice is missing.");
   const key=type+":"+row.uid,entry=deltas.get(key)??{row,type,amount:0};entry.amount-=a.record.allocatedAmount;deltas.set(key,entry);
   ops.push({action:"update",table:"paymentAllocations",uid:a.uid,expectedRevision:a.revision,record:{...a.record,status:"reversed",reversedAt:now,reversalReason:reason.trim(),updatedAt:now} as any});
  }
- for(const x of deltas.values())ops.push({action:"update",table:x.type==="sales_invoice"?"salesInvoices":"purchaseInvoices",uid:x.row.uid,expectedRevision:x.row.revision,record:targetUpdate(x.type,x.row,x.amount,now) as any});
+ for(const x of deltas.values())ops.push({action:"update",table:x.type==="sales_invoice"?"salesInvoices":x.type==="purchase_invoice"?"purchaseInvoices":"expenses",uid:x.row.uid,expectedRevision:x.row.revision,record:targetUpdate(x.type,x.row,x.amount,now) as any});
  if(p.linkedReceiptUid){const rr=receipts.find(x=>x.uid===p.linkedReceiptUid);if(rr)ops.push({action:"update",table:"receipts",uid:rr.uid,expectedRevision:rr.revision,record:{...rr.record,status:"reversed",reversalReason:reason.trim(),reversedAt:now,updatedAt:now} as any});}
  const updated:PaymentRecord={...p,status:"reversed",reversalReason:reason.trim(),reversedAt:now,updatedAt:now};ops.push({action:"update",table:"payments",uid:paymentUid,expectedRevision:pr.revision,record:updated as any});
  const ev:PaymentEventRecord={uid:uid("pevt"),createdAt:now,updatedAt:now,paymentUid,paymentRefNumber:p.referenceNumber,eventType:"reversed",summary:"Reversed "+p.referenceNumber,amount:p.amount,details:reason.trim(),actor:"StoneLedger"};ops.push({action:"create",table:"paymentEvents",uid:ev.uid,expectedRevision:0,record:ev as any});
