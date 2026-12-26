@@ -19,6 +19,8 @@ import {
   getExpenseOutstanding,
   isLorryHireEligibleForTransporterPayment,
   getLorryHireOutstanding,
+  getSalesInvoiceAdjustedTotal,
+  getSalesInvoiceAdjustedOutstanding,
 } from '@/src/lib/finance';
 import {
   generateAdvanceStatementPdf,
@@ -193,14 +195,14 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
       if (!data || !pUid) return [];
       if (pType === 'customer') {
         return data.salesInvoices
-          .filter((i) => i.customerUid === pUid && isFinalizedSalesInvoice(i) && i.balanceDue > 0.01)
+          .filter((i) => i.customerUid === pUid && isFinalizedSalesInvoice(i) && getSalesInvoiceAdjustedOutstanding(i, data.salesInvoices) > 0.01)
           .map((i) => ({
             targetType: 'sales_invoice',
             uid: i.uid,
             number: i.invoiceNumber,
             date: i.invoiceDate,
-            total: i.totalAmount,
-            outstanding: i.balanceDue,
+            total: getSalesInvoiceAdjustedTotal(i, data.salesInvoices),
+            outstanding: getSalesInvoiceAdjustedOutstanding(i, data.salesInvoices),
           }));
       }
       if (pType === 'supplier') {
