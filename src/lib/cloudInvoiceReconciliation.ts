@@ -141,8 +141,28 @@ export function reconcileCloudTransporterSettlements(input: { lorryHires: LorryH
  const activePayment = (x: PaymentRecord | undefined) => !!x && x.status !== "reversed" && x.status !== "cancelled";
  const activeAdvance = (x: AdvanceRecord | undefined) => !!x && x.status !== "reversed" && x.status !== "cancelled";
  const money = (x:number) => Math.round((Number(x)||0)*100)/100;
- const payouts = input.paymentAllocations.filter(x => x.status === "active" && x.targetType === "lorry_hire" && activePayment(payments.get(x.paymentUid)));
- const adjustments = input.advanceAllocations.filter(x => x.status !== "reversed" && x.targetType === "lorry_hire" && activeAdvance(advances.get(x.advanceUid)));
+ const activePayoutRows = input.paymentAllocations.filter(x => x.status === "active" && x.targetType === "lorry_hire");
+ const activeAdvanceRows = input.advanceAllocations.filter(x => x.status === "active" && x.targetType === "lorry_hire");
+ const payouts = activePayoutRows.filter(x => activePayment(payments.get(x.paymentUid)));
+ const adjustments = activeAdvanceRows.filter(x => activeAdvance(advances.get(x.advanceUid)));
+ for (const a of activePayoutRows) {
+  const source = payments.get(a.paymentUid);
+  if (!source || !activePayment(source)) {
+   issues.push({id:"transporter-payout-source:"+a.uid,severity:"error",documentType:"payment",documentUid:a.uid,documentNumber:a.paymentRefNumber,amount:money(a.allocatedAmount),message:!source?"Active payout allocation references a missing payment record.":"Active payout allocation references a reversed or cancelled payment."});
+  }
+  if (!Number.isFinite(Number(a.allocatedAmount)) || Number(a.allocatedAmount) <= 0) {
+   issues.push({id:"transporter-payout-amount:"+a.uid,severity:"error",documentType:"payment",documentUid:a.uid,documentNumber:a.paymentRefNumber,amount:money(a.allocatedAmount),message:"Active payout allocation must have a finite positive amount."});
+  }
+ }
+ for (const a of activeAdvanceRows) {
+  const source = advances.get(a.advanceUid);
+  if (!source || !activeAdvance(source)) {
+   issues.push({id:"transporter-advance-source:"+a.uid,severity:"error",documentType:"advance",documentUid:a.uid,documentNumber:a.advanceNumber,amount:money(a.allocatedAmount),message:!source?"Active advance allocation references a missing advance record.":"Active advance allocation references a reversed or cancelled advance."});
+  }
+  if (!Number.isFinite(Number(a.allocatedAmount)) || Number(a.allocatedAmount) <= 0) {
+   issues.push({id:"transporter-advance-amount:"+a.uid,severity:"error",documentType:"advance",documentUid:a.uid,documentNumber:a.advanceNumber,amount:money(a.allocatedAmount),message:"Active advance allocation must have a finite positive amount."});
+  }
+ }
  for (const a of payouts) {
   const p=payments.get(a.paymentUid)!; const h=input.lorryHires.find(x=>x.uid===a.targetUid);
   if(!h||h.status!=="confirmed"){issues.push({id:"transporter-payout-target:"+a.uid,severity:"error",documentType:"payment",documentUid:a.uid,documentNumber:a.paymentRefNumber,amount:money(a.allocatedAmount),message:"Active transporter payout points to a missing or non-confirmed Lorry Hire voucher."});continue;}
