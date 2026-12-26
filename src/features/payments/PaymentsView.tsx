@@ -571,6 +571,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     const allTransporterPayments = data.payments.filter((p) => p.partyType === 'transporter' && p.partyUid === uid && (p.paymentType === 'transporter_payment' || (!p.paymentType && p.direction === 'paid_to_transporter')) && inFY(p.financialYear));
     const payments = allTransporterPayments.filter((p) => p.status !== 'reversed' && p.status !== 'cancelled').sort((a,b) => a.paymentDate.localeCompare(b.paymentDate));
     const advances = data.advances.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.status !== 'reversed' && a.status !== 'cancelled' && inFY(a.financialYear)).sort((a,b) => a.advanceDate.localeCompare(b.advanceDate));
+    const adjustments = data.advanceAllocations.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.targetType === 'lorry_hire').sort((a,b) => a.allocationDate.localeCompare(b.allocationDate));
     const activePaymentUids = new Set(data.payments.filter((p) => p.status !== 'reversed' && p.status !== 'cancelled' && p.partyType === 'transporter' && p.partyUid === uid && inFY(p.financialYear)).map((p) => p.uid));
     const activeAdvanceUids = new Set(advances.map((a) => a.uid));
     const voucherSettlements = hires.map((hire) => {
@@ -579,7 +580,6 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
       const total = roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax);
       return { hire, payoutAllocated, advanceApplied, calculatedOutstanding: roundCurrency(Math.max(0, total - payoutAllocated - advanceApplied)) };
     });
-    const adjustments = data.advanceAllocations.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.targetType === 'lorry_hire').sort((a,b) => a.allocationDate.localeCompare(b.allocationDate));
     const openingBalances = data.openingBalances.filter((o) => o.accountType === 'transporter' && o.partyUid === uid && o.status === 'active' && inFY(o.financialYear)).sort((a,b) => a.effectiveDate.localeCompare(b.effectiveDate));
     const paymentUids = new Set(allTransporterPayments.map((p) => p.uid));
     const paymentEvents = (data.paymentEvents ?? []).filter((event) => paymentUids.has(event.paymentUid) && inRange(event.createdAt.slice(0,10))).sort((a,b) => a.createdAt.localeCompare(b.createdAt));
