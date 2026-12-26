@@ -568,11 +568,12 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     const inRange = (date: string) => (!statementFrom || date >= statementFrom) && (!statementTo || date <= statementTo);
     const inFY = (fy: string) => statementFY === 'all' || fy === statementFY;
     const hires = data.lorryHires.filter((h) => h.transporterUid === uid && h.status === 'confirmed' && inFY(h.financialYear)).sort((a,b) => a.hireDate.localeCompare(b.hireDate));
-    const payments = data.payments.filter((p) => p.partyType === 'transporter' && p.partyUid === uid && (p.paymentType === 'transporter_payment' || (!p.paymentType && p.direction === 'paid_to_transporter')) && p.status !== 'reversed' && p.status !== 'cancelled' && inFY(p.financialYear)).sort((a,b) => a.paymentDate.localeCompare(b.paymentDate));
+    const allTransporterPayments = data.payments.filter((p) => p.partyType === 'transporter' && p.partyUid === uid && (p.paymentType === 'transporter_payment' || (!p.paymentType && p.direction === 'paid_to_transporter')) && inFY(p.financialYear));
+    const payments = allTransporterPayments.filter((p) => p.status !== 'reversed' && p.status !== 'cancelled').sort((a,b) => a.paymentDate.localeCompare(b.paymentDate));
     const advances = data.advances.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.status !== 'reversed' && a.status !== 'cancelled' && inFY(a.financialYear)).sort((a,b) => a.advanceDate.localeCompare(b.advanceDate));
     const adjustments = data.advanceAllocations.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.targetType === 'lorry_hire').sort((a,b) => a.allocationDate.localeCompare(b.allocationDate));
     const openingBalances = data.openingBalances.filter((o) => o.accountType === 'transporter' && o.partyUid === uid && o.status === 'active' && inFY(o.financialYear)).sort((a,b) => a.effectiveDate.localeCompare(b.effectiveDate));
-    const paymentUids = new Set(payments.map((p) => p.uid));
+    const paymentUids = new Set(allTransporterPayments.map((p) => p.uid));
     const paymentEvents = (data.paymentEvents ?? []).filter((event) => paymentUids.has(event.paymentUid) && inRange(event.createdAt.slice(0,10))).sort((a,b) => a.createdAt.localeCompare(b.createdAt));
     const allEntries: Array<{date:string;type:string;reference:string;description:string;debit:number;credit:number;status:string}> = [];
     for (const o of openingBalances) allEntries.push({date:o.effectiveDate,type:'Opening Balance',reference:o.financialYear,description:o.sourceDescription,debit:o.balanceType==='dr'?o.amount:0,credit:o.balanceType==='cr'?o.amount:0,status:'active'});
