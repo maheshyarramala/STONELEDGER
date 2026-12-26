@@ -711,7 +711,7 @@ export function EwayBillCentreView() {
                     </div>
                     <div className="space-y-1">
                       <Label>Document Date</Label>
-                      <Input type="date" value={editPartA.docDate || ''} onChange={(e) => setEditPartA((p) => ({ ...p, docDate: e.target.value }))} />
+                      <Input type="date" value={editPartA.docDate || ''} onChange={(e) => setEditPartA((p) => ({ ...p, docDate: e.target.value, portalAckDate: (p.portalAckDate || '') === (p.docDate || '') ? e.target.value : p.portalAckDate }))} />
                     </div>
                     <div className="space-y-1">
                       <Label>IRN</Label>
@@ -727,6 +727,14 @@ export function EwayBillCentreView() {
                         value={editPartA.portalAckNumber || ''}
                         onChange={(e) => setEditPartA((p) => ({ ...p, portalAckNumber: e.target.value.trim() }))}
                         placeholder="Enter or edit acknowledgement number"
+                      />
+                    </div>
+                    <div className="space-y-1">
+                      <Label>ACK Date</Label>
+                      <Input
+                        type="date"
+                        value={editPartA.portalAckDate || ''}
+                        onChange={(e) => setEditPartA((p) => ({ ...p, portalAckDate: e.target.value }))}
                       />
                     </div>
                     <div className="space-y-1">
