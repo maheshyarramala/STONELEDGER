@@ -17,6 +17,8 @@ import {
   PAYMENT_TYPE_LABELS,
   isSupplierExpenseEligibleForPayment,
   getExpenseOutstanding,
+  isLorryHireEligibleForTransporterPayment,
+  getLorryHireOutstanding,
 } from '@/src/lib/finance';
 import {
   generateAdvanceStatementPdf,
@@ -203,14 +205,14 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
       }
       if (pType === 'transporter') {
         return data.lorryHires
-          .filter((lh) => lh.transporterUid === pUid && lh.status !== 'cancelled' && lh.balancePayable > 0.01)
+          .filter((lh) => isLorryHireEligibleForTransporterPayment(lh, 'transporter_payment', pUid) && getLorryHireOutstanding(lh) > 0.01)
           .map((lh) => ({
             targetType: 'lorry_hire',
             uid: lh.uid,
             number: `${lh.voucherNumber} (${lh.vehicleNumberSnapshot})`,
             date: lh.hireDate,
             total: lh.grandTotalPayable ?? lh.totalPayableBeforeTax,
-            outstanding: lh.balancePayable,
+            outstanding: getLorryHireOutstanding(lh),
           }));
       }
       return [];

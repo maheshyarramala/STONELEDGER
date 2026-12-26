@@ -1,7 +1,7 @@
 import type { AdvanceAllocationRecord, AdvanceRecord, AuditLogEntry, BusinessProfile, BusinessSnapshot, Customer, DocumentSequence, DocumentSequenceHistoryEntry, DocumentSequenceType, ExpenseRecord, LorryHireRecord, OpeningBalanceRecord, PaymentAllocationEntry, PaymentAllocationRecord, PaymentEventRecord, PaymentMode, PaymentPartyType, PaymentRecord, PaymentRecordType, PurchaseInvoice, ReceiptRecord, SalesInvoice, Supplier, Transporter } from "../db/types";
 import { amountToWordsINR } from "../lib/gst/amountInWords";
 import { formatDocumentNumber, getFinancialYear, roundCurrency } from "./format";
-import { validatePaymentAllocation, isFinalizedPurchaseInvoice, isFinalizedSalesInvoice, isSupplierExpenseEligibleForPayment, getExpenseOutstanding } from "./finance";
+import { validatePaymentAllocation, isFinalizedPurchaseInvoice, isFinalizedSalesInvoice, isSupplierExpenseEligibleForPayment, getExpenseOutstanding, isLorryHireEligibleForTransporterPayment, getLorryHireOutstanding } from "./finance";
 import { applyCloudBatch, listAllCloudRecords, getCloudRecord, type CloudBatchOperation, type CloudRecord } from "./cloudData";
 
 type Seq = DocumentSequence & { uid: string };
@@ -89,7 +89,7 @@ export async function recordCloudPayment(input:RecordCloudPaymentInput):Promise<
   const row=tables[a.targetType].find(x=>x.uid===a.targetUid);if(!row)throw new Error("An allocation target is no longer available. Refresh and retry.");
   const r=row.record as any;let number:string,outstanding:number;
   if(a.targetType==="expense"&&(input.partyType!=="supplier"||!isSupplierExpenseEligibleForPayment(r,input.paymentType,input.partyUid)))throw new Error("Only non-cancelled expenses explicitly linked to the selected supplier can be settled by a supplier payment.");
-  if(a.targetType==="lorry_hire"&&(input.partyType!=="transporter"||input.paymentType!=="transporter_payment"||r.status==="cancelled"||r.transporterUid!==input.partyUid))throw new Error("Only active Lorry Hire vouchers linked to the selected transporter can be settled.");
+  if(a.targetType==="lorry_hire"&&(input.partyType!=="transporter"||!isLorryHireEligibleForTransporterPayment(r,input.paymentType,input.partyUid)))throw new Error("Only active Lorry Hire vouchers linked to the selected transporter can be settled.");
   if(a.targetType==="sales_invoice"){if(!isFinalizedSalesInvoice(r))throw new Error("Sales invoice "+r.invoiceNumber+" is not finalized.");number=r.invoiceNumber;outstanding=r.balanceDue;}
   else if(a.targetType==="purchase_invoice"){if(!isFinalizedPurchaseInvoice(r))throw new Error("Purchase invoice "+r.invoiceNumber+" is not eligible for settlement.");number=r.invoiceNumber;outstanding=r.balanceDue;}
   else if(a.targetType==="lorry_hire"){if(r.status==="cancelled")throw new Error("Lorry hire voucher is cancelled.");number=r.voucherNumber;outstanding=r.balancePayable;}
@@ -163,7 +163,7 @@ export async function reallocateCloudPayment(paymentUid:string,newAllocations:Cl
   const r=row.record as any;
   if(a.targetType==="sales_invoice"?!isFinalizedSalesInvoice(r):a.targetType==="purchase_invoice"?!isFinalizedPurchaseInvoice(r):a.targetType==="expense"?p.partyType!=="supplier"||!isSupplierExpenseEligibleForPayment(r,p.paymentType??"",p.partyUid):p.partyType!=="transporter"||p.paymentType!=="transporter_payment"||r.status==="cancelled"||r.transporterUid!==p.partyUid)throw new Error("An allocation target is not eligible for this payment party.");
   const prior=delta.get(key)?.amount??0,paid=a.targetType==="sales_invoice"?(r.receivedAmount??0):(r.paidAmount??0);
-  const outstanding=a.targetType==="expense"?roundCurrency(Math.max(0,getExpenseOutstanding(r)-prior)):a.targetType==="lorry_hire"?roundCurrency(Math.max(0,(r.balancePayable??r.grandTotalPayable??r.totalPayableBeforeTax)-prior)):roundCurrency(Math.max(0,r.totalAmount-(paid+prior))),amount=roundCurrency(a.allocatedAmount);
+  const outstanding=a.targetType==="expense"?roundCurrency(Math.max(0,getExpenseOutstanding(r)-prior)):a.targetType==="lorry_hire"?roundCurrency(Math.max(0,getLorryHireOutstanding(r)-prior)):roundCurrency(Math.max(0,r.totalAmount-(paid+prior))),amount=roundCurrency(a.allocatedAmount);
   if(amount<=0||amount>outstanding+.01)throw new Error("Allocation exceeds the restored outstanding balance for "+(a.targetType==="expense"?r.expenseNumber:a.targetType==="lorry_hire"?r.voucherNumber:r.invoiceNumber)+".");
   resolved.push({row,type:a.targetType,number:a.targetType==="expense"?r.expenseNumber:a.targetType==="lorry_hire"?r.voucherNumber:r.invoiceNumber,amount});
   const entry=delta.get(key)??{row,type:a.targetType,amount:0};entry.amount+=amount;delta.set(key,entry);

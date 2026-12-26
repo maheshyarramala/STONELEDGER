@@ -176,6 +176,20 @@ function makePurchaseInvoice(overrides: Partial<PurchaseInvoice>): PurchaseInvoi
 }
 
 describe('Bundle 6 Financial Calculation Engine', () => {
+  it('only permits active Lorry Hire vouchers linked to the selected transporter', async () => {
+    const { isLorryHireEligibleForTransporterPayment, getLorryHireOutstanding } = await import('../finance');
+    const hire = {
+      uid: 'hire_1', createdAt: '2026-04-01T00:00:00Z', updatedAt: '2026-04-01T00:00:00Z',
+      voucherNumber: 'SL-LH/2026-27/0001', transporterUid: 'trans_1', status: 'posted',
+      balancePayable: 8500, grandTotalPayable: 10000, totalPayableBeforeTax: 9500,
+    } as any;
+    expect(isLorryHireEligibleForTransporterPayment(hire, 'transporter_payment', 'trans_1')).toBe(true);
+    expect(isLorryHireEligibleForTransporterPayment(hire, 'transporter_payment', 'trans_2')).toBe(false);
+    expect(isLorryHireEligibleForTransporterPayment(hire, 'transport_advance', 'trans_1')).toBe(false);
+    expect(isLorryHireEligibleForTransporterPayment({ ...hire, status: 'cancelled' }, 'transporter_payment', 'trans_1')).toBe(false);
+    expect(getLorryHireOutstanding(hire)).toBe(8500);
+  });
+
   it('only permits supplier-linked posted expenses for supplier payment settlement', async () => {
     const { isSupplierExpenseEligibleForPayment, getExpenseOutstanding } = await import('../finance');
     const base = {

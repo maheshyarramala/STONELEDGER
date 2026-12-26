@@ -170,6 +170,17 @@ export function isSupplierExpenseEligibleForPayment(expense: ExpenseRecord, paym
     expense.vendorUid === supplierUid;
 }
 
+export function isLorryHireEligibleForTransporterPayment(hire: LorryHireRecord, paymentType: string, transporterUid: string): boolean {
+  return paymentType === 'transporter_payment' &&
+    hire.status !== 'cancelled' &&
+    hire.transporterUid === transporterUid;
+}
+
+export function getLorryHireOutstanding(hire: LorryHireRecord): number {
+  const outstanding = hire.balancePayable ?? hire.grandTotalPayable ?? hire.totalPayableBeforeTax;
+  return roundCurrency(Math.max(0, outstanding));
+}
+
 export function getExpenseOutstanding(expense: ExpenseRecord): number {
   const outstanding = expense.balanceDue ?? (expense.amount - (expense.paidAmount ?? 0));
   return roundCurrency(Math.max(0, outstanding));
