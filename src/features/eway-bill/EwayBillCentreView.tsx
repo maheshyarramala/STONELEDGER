@@ -13,7 +13,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { BusinessProfile, EwayBillEvent, EwayBillRecord, EwbStatus } from '@/src/db/types';
+import type { BusinessProfile, EwayBillEvent, EwayBillRecord, EwbLineItem, EwbStatus } from '@/src/db/types';
 import { EWB_STATUS_LABELS, createCloudEwbFromDeliveryChallan, createCloudEwbFromSalesInvoice, createCloudManualEwbDraft, deleteCloudEwb, exportCloudEwayBills, importCloudEwbPortalResponse, loadCloudEwayBillWorkspace, saveCloudEwbPartA, saveCloudEwbPartB, transitionCloudEwbStatus, validateCloudEwb, type CloudEwayBill } from '@/src/lib/cloudEwayBills';
 import { formatDateIN, formatINR } from '@/src/lib/format';
 import {
@@ -153,10 +153,10 @@ export function EwayBillCentreView() {
 
   const handleCreate = async () => {
     try {
-      if (!Number.isFinite(createDistanceKm) || createDistanceKm <= 0) {
-        throw new Error('Enter Approximate Distance (km) to calculate validity.');
+      if (!Number.isFinite(createDistanceKm) || createDistanceKm < 0) {
+        throw new Error('Approximate Distance (km) cannot be negative.');
       }
-      const dist = Math.max(1, Math.round(createDistanceKm));
+      const dist = Math.max(0, Math.round(createDistanceKm));
       let created: EwayBillRecord;
       if (createSource === 'invoice') {
         if (!pickedInvoiceUid) throw new Error('Select a finalized Tax Invoice.');
@@ -199,7 +199,7 @@ export function EwayBillCentreView() {
 
   const handleSavePartB = async () => {
     if (!activeEwb) return;
-    if (!Number.isFinite(editPartB.transDistanceKm) || editPartB.transDistanceKm <= 0) {
+    if (!Number.isFinite(editPartB.transDistanceKm) || editPartB.transDistanceKm < 0) {
       toast.error('Approximate Distance (km) is required to calculate Valid Upto.');
       return;
     }
@@ -348,6 +348,29 @@ export function EwayBillCentreView() {
     })
     .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
 
+  const updateEwbItem = (index: number, patch: Partial<EwbLineItem>) => {
+    setEditPartA((previous) => ({
+      ...previous,
+      items: (previous.items ?? []).map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item),
+    }));
+  };
+  const addEwbItem = () => {
+    const item: EwbLineItem = {
+      id: crypto.randomUUID(), productName: '', productDesc: '', hsnCode: '',
+      quantity: 0, qtyUnit: 'NOS', taxableAmount: 0,
+      cgstRate: 0, sgstRate: 0, igstRate: 0, cessRate: 0, cessNonadvol: 0,
+    };
+    setEditPartA((previous) => ({ ...previous, items: [...(previous.items ?? []), item] }));
+  };
+  const updateEwbAddress = (side: 'fromAddress' | 'toAddress', field: 'line1' | 'line2' | 'city' | 'state' | 'stateCode' | 'pinCode', value: string) => {
+    setEditPartA((previous) => ({
+      ...previous,
+      [side]: {
+        ...(previous[side] ?? { line1: '', city: '', state: '', stateCode: '', pinCode: '' }),
+        [field]: value,
+      },
+    }));
+  };
   const liveReport = activeEwb ? validateEwayBillRecord(activeEwb) : null;
   const validityEst = activeEwb
     ? estimateRule138ValidityDays({
@@ -606,9 +629,9 @@ export function EwayBillCentreView() {
               <NumberInput
                 id="ewb-create-distance"
                 integer
-                min={1}
+                min={0}
                 blankWhenZero
-                placeholder="e.g. 250"
+                placeholder="e.g. 250 (0 = portal auto-distance where supported)"
                 value={createDistanceKm}
                 onValueChange={(val) => setCreateDistanceKm(val ?? 0)}
                 className="font-mono tabular-nums"
@@ -804,7 +827,7 @@ export function EwayBillCentreView() {
                       <Label>Approx. Distance (km) *</Label>
                       <NumberInput
                         integer
-                        min={1}
+                        min={0}
                         blankWhenZero
                         value={editPartB.transDistanceKm}
                         onValueChange={(val) => setEditPartB((p) => ({ ...p, transDistanceKm: val ?? 0 }))}
