@@ -6,7 +6,7 @@ import type {
   AuditLogEntry, DocumentRelation, DocumentSequence, DocumentSequenceHistoryEntry,
   Driver, PurchaseOrder, SalesOrder, Transporter, Trip, TripStatus, Vehicle,
 } from "../db/types";
-import { applyCloudBatch, listAllCloudRecords, type CloudRecord } from "./cloudData";
+import { applyCloudBatch, listAllCloudRecords, type CloudBatchOperation, type CloudRecord } from "./cloudData";
 import { formatDocumentNumber, getFinancialYear, roundCurrency, roundWeight } from "./format";
 import { canTransitionTripStatus } from "./transport";
 
@@ -119,7 +119,7 @@ export async function createCloudTrip(input: CreateCloudTripInput): Promise<Trip
   if (po) relations.push({uid:uid("rel"),sourceType:"purchase_order",sourceUid:po.uid,sourceNumber:po.orderNumber,targetType:"trip",targetUid:record.uid,targetNumber:tripNumber,relationType:"order_to_trip",createdAt:now});
   if (so) relations.push({uid:uid("rel"),sourceType:"sales_order",sourceUid:so.uid,sourceNumber:so.orderNumber,targetType:"trip",targetUid:record.uid,targetNumber:tripNumber,relationType:"order_to_trip",createdAt:now});
   const log = audit(record.uid,"create","Created Trip " + tripNumber + " (" + vehicleNumber + ")");
-  const ops = [
+  const ops: CloudBatchOperation[] = [
     {action:"create" as const,table:"trips" as const,uid:record.uid,record:{...record},expectedRevision:0 as const},
     {action:"create" as const,table:"documentSequenceHistory" as const,uid:history.uid,record:{...history},expectedRevision:0 as const},
     {action:"create" as const,table:"auditLogs" as const,uid:log.uid,record:{...log},expectedRevision:0 as const},
