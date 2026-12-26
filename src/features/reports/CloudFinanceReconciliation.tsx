@@ -9,6 +9,7 @@ import type {
   FinancialAdjustmentRecord,
   OpeningBalanceRecord,
   PaymentRecord,
+  PaymentEventRecord,
   PaymentAllocationRecord,
   LorryHireRecord,
   PurchaseInvoice,
@@ -36,6 +37,7 @@ type Workspace = {
   salesInvoices: SalesInvoice[];
   purchaseInvoices: PurchaseInvoice[];
   payments: PaymentRecord[];
+  paymentEvents: PaymentEventRecord[];
   paymentAllocations: PaymentAllocationRecord[];
   lorryHires: LorryHireRecord[];
   advances: AdvanceRecord[];
@@ -66,13 +68,14 @@ export function CloudFinanceReconciliation() {
     if (isRefresh) setRefreshing(true); else setLoading(true);
     setError('');
     try {
-      const [profiles, customers, suppliers, salesInvoices, purchaseInvoices, payments, paymentAllocations, lorryHires, advances, advanceAllocations, openingBalances, adjustments] = await Promise.all([
+      const [profiles, customers, suppliers, salesInvoices, purchaseInvoices, payments, paymentEvents, paymentAllocations, lorryHires, advances, advanceAllocations, openingBalances, adjustments] = await Promise.all([
         listAllCloudRecords<BusinessProfile>('businessProfiles'),
         listAllCloudRecords<Customer>('customers'),
         listAllCloudRecords<Supplier>('suppliers'),
         listAllCloudRecords<SalesInvoice>('salesInvoices'),
         listAllCloudRecords<PurchaseInvoice>('purchaseInvoices'),
         listAllCloudRecords<PaymentRecord>('payments'),
+        listAllCloudRecords<PaymentEventRecord>('paymentEvents'),
         listAllCloudRecords<PaymentAllocationRecord>('paymentAllocations'),
         listAllCloudRecords<LorryHireRecord>('lorryHires'),
         listAllCloudRecords<AdvanceRecord>('advances'),
@@ -88,6 +91,7 @@ export function CloudFinanceReconciliation() {
         salesInvoices: salesInvoices.map((x) => x.record),
         purchaseInvoices: purchaseInvoices.map((x) => x.record),
         payments: payments.map((x) => x.record),
+        paymentEvents: paymentEvents.map((x) => x.record),
         paymentAllocations: paymentAllocations.map((x) => x.record),
         lorryHires: lorryHires.map((x) => x.record),
         advances: advances.map((x) => x.record),
@@ -148,7 +152,7 @@ export function CloudFinanceReconciliation() {
     advanceAllocations: workspace.advanceAllocations,
     advances: workspace.advances,
   }) : [], [workspace]);
-  const transporterSettlementIssues = React.useMemo(() => workspace ? reconcileCloudTransporterSettlements({ lorryHires: workspace.lorryHires, payments: workspace.payments, paymentAllocations: workspace.paymentAllocations, advances: workspace.advances, advanceAllocations: workspace.advanceAllocations }) : [], [workspace]);
+  const transporterSettlementIssues = React.useMemo(() => workspace ? reconcileCloudTransporterSettlements({ lorryHires: workspace.lorryHires, payments: workspace.payments, paymentAllocations: workspace.paymentAllocations, advances: workspace.advances, advanceAllocations: workspace.advanceAllocations, paymentEvents: workspace.paymentEvents }) : [], [workspace]);
   const allReconciliationIssues = [...reconciliationIssues, ...transporterSettlementIssues];
   const reconciliationErrors = allReconciliationIssues.filter((issue) => issue.severity === 'error').length;
   const reconciliationWarnings = allReconciliationIssues.filter((issue) => issue.severity === 'warning').length;
