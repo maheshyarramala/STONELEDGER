@@ -15,7 +15,7 @@ async function readLocalSnapshot():Promise<LocalSnapshot>{
  const tables:Record<string,unknown[]>={}; let total=0;
  for(const name of ALL_TABLE_NAMES){
   const rows=await db.table(name).toArray() as unknown[];
-  tables[name]=rows; total+=rows.length;
+  rows.sort((a,b)=>String((a as Record<string,unknown>).uid??(a as Record<string,unknown>).key).localeCompare(String((b as Record<string,unknown>).uid??(b as Record<string,unknown>).key)));\n  tables[name]=rows; total+=rows.length;
   for(const row of rows){
    const value=row as Record<string,unknown>;
    if(typeof value.uid!=="string" && typeof value.key!=="string") throw new Error("Record in "+name+" has neither a UID nor a key. Stop migration and inspect this local database.");

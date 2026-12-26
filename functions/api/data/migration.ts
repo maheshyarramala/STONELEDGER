@@ -53,6 +53,14 @@ export const onRequestPost: PagesFunction<Env> = async ({request,env}) => {
   if (!migration || migration.status!=="staging") return fail("Migration is not active.",409);
   const staged=await env.DB.prepare("SELECT COUNT(*) AS n FROM cloud_migration_staging WHERE migration_id=?").bind(body.migrationId).first<{n:number}>();
   if ((staged?.n??-1)!==migration.expected_count) return fail("Staged record count does not match the migration manifest.",409);
+  const stagedRows=await env.DB.prepare("SELECT table_name,record_uid,payload_json FROM cloud_migration_staging WHERE migration_id=? ORDER BY table_name,record_uid").bind(body.migrationId).all<{table_name:string;record_uid:string;payload_json:string}>();
+  const canonicalTables:Record<string,unknown[]>={};
+  for (const table of TABLES) canonicalTables[table]=[];
+  for (const row of stagedRows.results??[]) canonicalTables[row.table_name].push(JSON.parse(row.payload_json));
+  const canonical=JSON.stringify({schemaVersion:6,tables:canonicalTables});
+  const digestBytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonical));
+  const actualDigest=Array.from(new Uint8Array(digestBytes)).map(x=>x.toString(16).padStart(2,"0")).join("");
+  if (actualDigest!==migration.source_digest) return fail("The staged data digest does not match the original local snapshot. Cloud records were not imported.",409);
   const target=await env.DB.prepare("SELECT COUNT(*) AS n FROM business_records").first<{n:number}>();
   if ((target?.n??0)!==0) return fail("Cloud database is no longer empty. Nothing was imported.",409);
   await env.DB.batch([
