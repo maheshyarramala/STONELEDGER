@@ -609,6 +609,50 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     const link = document.createElement('a'); link.href=url; link.download=`transporter_statement_${statementTransporterUid}_${statementFrom||'start'}_${statementTo||'today'}.csv`; link.click(); URL.revokeObjectURL(url);
   };
 
+  const exportTransporterVoucherSettlement = () => {
+    if (!statementTransporter || !transporterStatement || !data) return;
+    const activePayments = new Map(data.payments
+      .filter((p) => p.partyType === 'transporter' && p.partyUid === statementTransporterUid && p.status !== 'reversed' && p.status !== 'cancelled')
+      .map((p) => [p.uid, p]));
+    const activeAdvances = new Map(data.advances
+      .filter((a) => a.partyType === 'transporter' && a.partyUid === statementTransporterUid && a.status !== 'reversed' && a.status !== 'cancelled')
+      .map((a) => [a.uid, a]));
+    const rows: string[][] = [[
+      'Voucher Date','Voucher Number','Vehicle','Route','Payable (INR)',
+      'Payout References','Payout Dates','Payout Allocated (INR)',
+      'Advance References','Advance Dates','Advance Applied (INR)',
+      'Calculated Due (INR)','Stored Due (INR)','Difference (INR)','Reconciliation'
+    ]];
+    for (const item of transporterStatement.voucherSettlements) {
+      const { hire, payoutAllocated, advanceApplied, calculatedOutstanding } = item;
+      const payoutRows = (data.paymentAllocations ?? [])
+        .filter((a) => a.targetType === 'lorry_hire' && a.targetUid === hire.uid && a.status === 'active' && activePayments.has(a.paymentUid))
+        .map((a) => ({ allocation: a, payment: activePayments.get(a.paymentUid)! }));
+      const advanceRows = data.advanceAllocations
+        .filter((a) => a.targetType === 'lorry_hire' && a.targetUid === hire.uid && a.status === 'active' && activeAdvances.has(a.advanceUid));
+      const storedDue = roundCurrency(hire.balancePayable ?? 0);
+      const difference = roundCurrency(calculatedOutstanding - storedDue);
+      const payable = roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax);
+      rows.push([
+        hire.hireDate, hire.voucherNumber, hire.vehicleNumberSnapshot,
+        hire.originLocation + ' to ' + hire.destinationLocation, String(payable),
+        payoutRows.map((x) => x.payment.referenceNumber + ' (' + roundCurrency(x.allocation.allocatedAmount).toFixed(2) + ')').join(' | '),
+        payoutRows.map((x) => x.payment.paymentDate).join(' | '), String(payoutAllocated),
+        advanceRows.map((x) => x.advanceNumber + ' (' + roundCurrency(x.allocatedAmount).toFixed(2) + ')').join(' | '),
+        advanceRows.map((x) => x.allocationDate).join(' | '), String(advanceApplied),
+        String(calculatedOutstanding), String(storedDue), String(difference),
+        Math.abs(difference) <= 0.01 ? 'Matched' : 'Review required',
+      ]);
+    }
+    const csv = '\\uFEFF' + rows.map((row) => row.map((v) => `"${String(v).replace(/"/g,'""')}"`).join(',')).join('\\r\\n');
+    const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `transporter_voucher_settlement_${statementTransporterUid}_${statementFrom||'start'}_${statementTo||'today'}.csv`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   return (
     <div className="space-y-5">
       {cloudError && <div className="rounded-md border border-destructive/40 p-4 text-sm text-destructive"><p>{cloudError}</p><Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => void refreshCloudData().catch(() => undefined)}>Retry cloud connection</Button></div>}
@@ -1494,7 +1538,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
               <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Outstanding Payable</p><p className="font-mono font-semibold text-amber-700">{formatINR(statementTransporter.balancePayable)}</p></div>
               <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Available Advance</p><p className="font-mono font-semibold text-emerald-700">{formatINR(statementTransporter.availableAdvance)}</p></div>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold text-sm">Account Ledger ({transporterStatement.entries.length} entries)</h3><Button type="button" size="sm" variant="outline" onClick={exportTransporterStatement}><FileText className="h-4 w-4"/>Export filtered ledger CSV</Button></div>
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold text-sm">Account Ledger ({transporterStatement.entries.length} entries)</h3><div className="flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" onClick={exportTransporterStatement}><FileText className="h-4 w-4"/>Export filtered ledger CSV</Button><Button type="button" size="sm" variant="outline" onClick={exportTransporterVoucherSettlement}><FileText className="h-4 w-4"/>Export voucher settlement CSV</Button></div></div>
             <div className="max-h-64 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Date</TableHead><TableHead>Type / Reference</TableHead><TableHead>Description</TableHead><TableHead className="text-right">Debit</TableHead><TableHead className="text-right">Credit</TableHead><TableHead className="text-right">Balance</TableHead></TableRow></TableHeader><TableBody>
               {transporterStatement.entries.map((e,i)=><TableRow key={e.type+'-'+e.reference+'-'+e.date+'-'+i}><TableCell className="whitespace-nowrap text-xs">{formatDateIN(e.date)}</TableCell><TableCell className="text-xs"><div>{e.type}</div><div className="font-mono text-muted-foreground">{e.reference}</div></TableCell><TableCell className="text-xs">{e.description}</TableCell><TableCell className="text-right font-mono text-xs">{e.debit?formatINR(e.debit):'—'}</TableCell><TableCell className="text-right font-mono text-xs">{e.credit?formatINR(e.credit):'—'}</TableCell><TableCell className="text-right font-mono text-xs font-semibold">{formatINR(e.runningBalance)}</TableCell></TableRow>)}
               {transporterStatement.entries.length===0 && <TableRow><TableCell colSpan={6} className="text-center text-sm text-muted-foreground">No ledger entries in this date range.</TableCell></TableRow>}
