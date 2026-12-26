@@ -1,7 +1,7 @@
 import React from 'react';
 import { toast } from 'sonner';
 import { FileText, Plus } from 'lucide-react';
-import type { FreightCalculationMethod, LorryHireRecord, Trip, Transporter, Vehicle, Driver, BusinessProfile } from '@/src/db/types';
+import type { FreightCalculationMethod, LorryHireRecord, Trip, Transporter, Vehicle, Driver } from '@/src/db/types';
 import { formatDateIN, formatINR, getTodayISO } from '@/src/lib/format';
 import { calculateFreightBreakdown } from '@/src/lib/transport';
 import { loadCloudLorryHires, saveCloudLorryHire } from '@/src/lib/cloudLorryHire';
