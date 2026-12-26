@@ -55,10 +55,10 @@ export const onRequestPut: PagesFunction<Env> = async ({ request, env, params })
   const audit = env.DB.prepare(
     "INSERT INTO cloud_audit_log(id,actor_user_id,action,table_name,record_uid,details_json,created_at) SELECT ?,?,?,?,?,?,? WHERE changes() = 1"
   ).bind(crypto.randomUUID(), user.id, body.expectedRevision === 0 ? "record_created" : "record_updated",
-    table, uid, JSON.stringify({ revision: body.expectedRevision + 1 }), now, table, uid, body.expectedRevision + 1);
+    table, uid, JSON.stringify({ revision: body.expectedRevision + 1 }), now);
   const results = await env.DB.batch([write, audit]);
   if (!results[0]?.meta.changes) return fail("Record changed elsewhere or already exists. Refresh before saving.", 409);
-  return json({ success: true, uid, revision, updatedAt: now });
+  return json({ success: true, uid, revision: body.expectedRevision + 1, updatedAt: now });
 };
 
 export const onRequestDelete: PagesFunction<Env> = async ({ request, env, params }) => {
