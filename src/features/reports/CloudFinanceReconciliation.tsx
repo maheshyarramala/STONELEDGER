@@ -14,7 +14,7 @@ import type {
   Supplier,
 } from '@/src/db/types';
 import { listAllCloudRecords } from '@/src/lib/cloudData';
-import { buildCustomerLedger, buildSupplierLedger, AGEING_BUCKET_LABELS, type PartyLedgerResult } from '@/src/lib/finance';
+import { buildCustomerLedger, buildSupplierLedger, AGEING_BUCKET_LABELS } from '@/src/lib/finance';
 import { generatePartyLedgerPdf } from '@/src/lib/pdf/financePdf';
 import { downloadCsv } from '@/src/lib/finance/csv';
 import { formatDateIN, formatINR, getTodayISO } from '@/src/lib/format';
