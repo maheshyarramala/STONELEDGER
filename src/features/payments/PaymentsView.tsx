@@ -177,16 +177,27 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
           }));
       }
       if (pType === 'supplier') {
-        return data.purchaseInvoices
+        const purchaseTargets = data.purchaseInvoices
           .filter((i) => i.supplierUid === pUid && isFinalizedPurchaseInvoice(i) && i.balanceDue > 0.01)
           .map((i) => ({
-            targetType: 'purchase_invoice',
+            targetType: 'purchase_invoice' as const,
             uid: i.uid,
             number: `${i.invoiceNumber} (Bill ${i.supplierInvoiceNumber})`,
             date: i.invoiceDate,
             total: i.totalAmount,
             outstanding: i.balanceDue,
           }));
+        const expenseTargets = data.expenses
+          .filter((e) => e.status !== 'cancelled' && e.vendorType === 'supplier' && e.vendorUid === pUid && (e.balanceDue ?? 0) > 0.01)
+          .map((e) => ({
+            targetType: 'expense' as const,
+            uid: e.uid,
+            number: `${e.expenseNumber} (Expense)`,
+            date: e.expenseDate,
+            total: e.amount,
+            outstanding: e.balanceDue ?? 0,
+          }));
+        return [...purchaseTargets, ...expenseTargets];
       }
       if (pType === 'transporter') {
         return data.lorryHires
