@@ -37,8 +37,8 @@ describe("cloud invoice reconciliation", () => {
 
   it("detects duplicate invoice lines and allocations exceeding payment or invoice totals", () => {
     const issues = reconcileCloudInvoices({
-      salesInvoices: [], purchaseInvoices: [purchase({ paidAmount: 1200, totalAmount: 1000 })],
-      payments: [payment({ amount: 500, allocations: [
+      salesInvoices: [], purchaseInvoices: [purchase({ paidAmount: 1100, totalAmount: 1000 })],
+      payments: [payment({ amount: 2000, allocations: [
         { invoiceUid: "pi-1", invoiceNumber: "PI-001", targetType: "purchase_invoice", allocatedAmount: 300 },
         { invoiceUid: "pi-1", invoiceNumber: "PI-001", targetType: "purchase_invoice", allocatedAmount: 300 },
       ] })],
