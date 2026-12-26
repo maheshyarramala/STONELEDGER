@@ -1,4 +1,4 @@
-import type { AdvanceAllocationRecord, AdvanceRecord, PaymentRecord, PurchaseInvoice, SalesInvoice } from "../db/types";
+import type { AdvanceAllocationRecord, AdvanceRecord, LorryHireRecord, PaymentAllocationRecord, PaymentRecord, PurchaseInvoice, SalesInvoice } from "../db/types";
 
 export type InvoiceReconciliationIssue = {
   id: string;
@@ -131,4 +131,43 @@ export function reconcileCloudInvoices(input: {
     }
   }
   return issues.sort((a, b) => (a.severity === b.severity ? a.documentNumber.localeCompare(b.documentNumber) : a.severity === "error" ? -1 : 1));
+}
+
+export type TransporterSettlementIssue = { id: string; severity: "error" | "warning"; documentType: "lorry_hire" | "advance" | "payment"; documentUid: string; documentNumber: string; message: string; amount?: number; };
+export function reconcileCloudTransporterSettlements(input: { lorryHires: LorryHireRecord[]; payments: PaymentRecord[]; paymentAllocations: PaymentAllocationRecord[]; advances: AdvanceRecord[]; advanceAllocations: AdvanceAllocationRecord[]; }): TransporterSettlementIssue[] {
+ const issues: TransporterSettlementIssue[] = [];
+ const payments = new Map(input.payments.map(x => [x.uid,x]));
+ const advances = new Map(input.advances.map(x => [x.uid,x]));
+ const activePayment = (x: PaymentRecord | undefined) => !!x && x.status !== "reversed" && x.status !== "cancelled";
+ const activeAdvance = (x: AdvanceRecord | undefined) => !!x && x.status !== "reversed" && x.status !== "cancelled";
+ const money = (x:number) => Math.round((Number(x)||0)*100)/100;
+ const payouts = input.paymentAllocations.filter(x => x.status === "active" && x.targetType === "lorry_hire" && activePayment(payments.get(x.paymentUid)));
+ const adjustments = input.advanceAllocations.filter(x => x.status !== "reversed" && x.targetType === "lorry_hire" && activeAdvance(advances.get(x.advanceUid)));
+ for (const a of payouts) {
+  const p=payments.get(a.paymentUid)!; const h=input.lorryHires.find(x=>x.uid===a.targetUid);
+  if(!h||h.status!=="confirmed"){issues.push({id:"transporter-payout-target:"+a.uid,severity:"error",documentType:"payment",documentUid:a.uid,documentNumber:a.paymentRefNumber,amount:money(a.allocatedAmount),message:"Active transporter payout points to a missing or non-confirmed Lorry Hire voucher."});continue;}
+  if(p.partyType!=="transporter"||p.paymentType!=="transporter_payment"||p.partyUid!==h.transporterUid||a.partyType!=="transporter"||a.partyUid!==h.transporterUid)issues.push({id:"transporter-payout-party:"+a.uid,severity:"error",documentType:"payment",documentUid:a.uid,documentNumber:a.paymentRefNumber,amount:money(a.allocatedAmount),message:"Transporter payout party or payment type does not match the voucher transporter."});
+ }
+ for (const a of adjustments) {
+  const adv=advances.get(a.advanceUid)!; const h=input.lorryHires.find(x=>x.uid===a.targetUid);
+  if(!h||h.status!=="confirmed"){issues.push({id:"transporter-advance-target:"+a.uid,severity:"error",documentType:"advance",documentUid:a.uid,documentNumber:a.advanceNumber,amount:money(a.allocatedAmount),message:"Active transporter advance adjustment points to a missing or non-confirmed Lorry Hire voucher."});continue;}
+  if(adv.partyType!=="transporter"||adv.direction!=="paid"||adv.partyUid!==h.transporterUid||a.partyType!=="transporter"||a.partyUid!==h.transporterUid)issues.push({id:"transporter-advance-party:"+a.uid,severity:"error",documentType:"advance",documentUid:a.uid,documentNumber:a.advanceNumber,amount:money(a.allocatedAmount),message:"Transporter advance party or direction does not match the voucher transporter."});
+ }
+ for(const h of input.lorryHires.filter(x=>x.status==="confirmed")){
+  const total=money(h.grandTotalPayable??h.totalPayableBeforeTax);
+  const paid=money(payouts.filter(x=>x.targetUid===h.uid).reduce((s,x)=>s+x.allocatedAmount,0));
+  const adjusted=money(adjustments.filter(x=>x.targetUid===h.uid).reduce((s,x)=>s+x.allocatedAmount,0));
+  const expected=money(Math.max(0,total-paid-adjusted)),recordedAdvance=money(h.advancePaid??0),recordedBalance=money(h.balancePayable??total);
+  if(Math.abs(recordedAdvance-adjusted)>.01)issues.push({id:"transporter-advance-drift:"+h.uid,severity:"error",documentType:"lorry_hire",documentUid:h.uid,documentNumber:h.voucherNumber,amount:money(Math.abs(recordedAdvance-adjusted)),message:"Voucher advancePaid does not match its active transporter advance allocations."});
+  if(paid+adjusted>total+.01)issues.push({id:"transporter-over-settled:"+h.uid,severity:"error",documentType:"lorry_hire",documentUid:h.uid,documentNumber:h.voucherNumber,amount:money(paid+adjusted-total),message:"Active transporter payouts and advance adjustments exceed the voucher total."});
+  if(Math.abs(recordedBalance-expected)>.01)issues.push({id:"transporter-balance-drift:"+h.uid,severity:"warning",documentType:"lorry_hire",documentUid:h.uid,documentNumber:h.voucherNumber,amount:money(Math.abs(recordedBalance-expected)),message:"Stored Lorry Hire balance does not match active payout and advance allocation rows."});
+ }
+ for(const adv of input.advances.filter(x=>x.partyType==="transporter"&&x.direction==="paid"&&activeAdvance(x))){
+  const allocated=money(input.advanceAllocations.filter(x=>x.advanceUid===adv.uid&&x.status!=="reversed").reduce((s,x)=>s+x.allocatedAmount,0));
+  const available=money(Math.max(0,adv.originalAmount-allocated));
+  const drift=Math.max(Math.abs(money(adv.adjustedAmount)-allocated),Math.abs(money(adv.availableBalance)-available));
+  if(allocated>money(adv.originalAmount)+.01)issues.push({id:"transporter-advance-overallocated:"+adv.uid,severity:"error",documentType:"advance",documentUid:adv.uid,documentNumber:adv.advanceNumber,amount:money(allocated-adv.originalAmount),message:"Active adjustments exceed the transporter advance original amount."});
+  if(drift>.01)issues.push({id:"transporter-advance-balance-drift:"+adv.uid,severity:"warning",documentType:"advance",documentUid:adv.uid,documentNumber:adv.advanceNumber,amount:money(drift),message:"Transporter advance adjusted or available balance does not match its active allocation rows."});
+ }
+ return issues.sort((a,b)=>a.severity===b.severity?a.documentNumber.localeCompare(b.documentNumber):a.severity==="error"?-1:1);
 }
