@@ -1716,7 +1716,10 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
         onConfirm={async () => {
           if (!deleteTarget) return;
           try {
-            await deleteSalesOrder(deleteTarget.id);
+            const current = cloudOrderRows.find((row) => row.record.uid === deleteTarget.uid);
+            if (!current) throw new Error('Sales order is no longer available. Refresh and retry.');
+            await deleteCloudSalesOrder(current);
+            await refreshCloudData();
             toast.success(`Deleted SO ${deleteTarget.orderNumber}.`);
             setDeleteTarget(null);
           } catch (err) {
