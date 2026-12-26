@@ -1,4 +1,4 @@
-import { Env, clientIp, fail, json, passwordHash, randomToken, rateLimit, readJson, sameOrigin } from "../_lib/auth";
+import { Env, PASSWORD_ITERATIONS, clientIp, fail, json, passwordHash, randomToken, rateLimit, readJson, sameOrigin } from "../_lib/auth";
 
 interface SetupBody { setupSecret: string; username: string; email: string; password: string }
 
@@ -18,8 +18,8 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const hash = await passwordHash(body.password, salt);
   const now = new Date().toISOString();
   const result = await env.DB.prepare(
-    "INSERT OR IGNORE INTO app_users(id,username,email,password_hash,password_salt,password_iterations,created_at,updated_at) VALUES(1,?,?,?,?,310000,?,?)"
-  ).bind(username, email, hash, salt, now, now).run();
+    "INSERT OR IGNORE INTO app_users(id,username,email,password_hash,password_salt,password_iterations,created_at,updated_at) VALUES(1,?,?,?,?,?,?,?)"
+  ).bind(username, email, hash, salt, PASSWORD_ITERATIONS, now, now).run();
   if (!result.meta.changes) return fail("StoneLedger account setup has already been completed.", 409);
   await env.DB.prepare("INSERT INTO cloud_audit_log(id,actor_user_id,action,details_json,created_at) VALUES(?,1,'account_initialized',?,?)")
     .bind(crypto.randomUUID(), JSON.stringify({ username }), now).run();

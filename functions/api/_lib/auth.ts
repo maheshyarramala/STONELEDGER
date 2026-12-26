@@ -15,6 +15,7 @@ export interface AuthUser {
 const SESSION_COOKIE = "stoneledger_session";
 const SESSION_DAYS = 14;
 const encoder = new TextEncoder();
+export const PASSWORD_ITERATIONS = 100_000;
 
 export function json(data: unknown, status = 200, headers: HeadersInit = {}): Response {
   const out = new Headers(headers);
@@ -55,7 +56,7 @@ export async function sha256Hex(value: string): Promise<string> {
   return Array.from(new Uint8Array(digest), (part) => part.toString(16).padStart(2, "0")).join("");
 }
 
-export async function passwordHash(password: string, saltHex: string, iterations = 310_000): Promise<string> {
+export async function passwordHash(password: string, saltHex: string, iterations = PASSWORD_ITERATIONS): Promise<string> {
   const salt = Uint8Array.from(saltHex.match(/.{2}/g) ?? [], (part) => parseInt(part, 16));
   const key = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, ["deriveBits"]);
   const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
