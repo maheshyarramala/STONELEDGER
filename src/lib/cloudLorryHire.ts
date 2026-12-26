@@ -126,3 +126,103 @@ export async function cancelCloudLorryHire(current:CloudLorryHire,reason:string)
  }
  await applyCloudBatch(ops);return updated;
 }
+
+
+/** Replace a voucher only while it is unsettled; numbering and creation metadata remain immutable. */
+export async function updateCloudLorryHire(current: CloudLorryHire, input: SaveCloudLorryHireInput): Promise<LorryHireRecord> {
+ if (current.record.status !== "confirmed") throw new Error("Only confirmed Lorry Hire vouchers can be edited.");
+ if (!input.hireDate || getFinancialYear(input.hireDate) !== current.record.financialYear) throw new Error("The hire date must remain within the voucher's original financial year.");
+ if (!Number.isFinite(input.quantity) || input.quantity < 0) throw new Error("Quantity must be a valid non-negative number.");
+ const [trips, transporters, vehicles, drivers, paymentAllocations, advanceAllocations, relations] = await Promise.all([
+  listAllCloudRecords<Trip>("trips"), listAllCloudRecords<Transporter>("transporters"),
+  listAllCloudRecords<Vehicle>("vehicles"), listAllCloudRecords<Driver>("drivers"),
+  listAllCloudRecords<{targetType:string;targetUid:string;status:string}>("paymentAllocations"),
+  listAllCloudRecords<{targetType:string;targetUid:string;status:string}>("advanceAllocations"),
+  listAllCloudRecords<DocumentRelation>("documentRelations"),
+ ]);
+ if (paymentAllocations.some(x => x.record.targetType === "lorry_hire" && x.record.targetUid === current.uid && x.record.status === "active")
+  || advanceAllocations.some(x => x.record.targetType === "lorry_hire" && x.record.targetUid === current.uid && x.record.status === "active")) {
+  throw new Error("This voucher has active payment or advance allocations. Reverse them before editing.");
+ }
+ const oldTripRow = current.record.tripUid ? trips.find(x => x.uid === current.record.tripUid) : undefined;
+ const newTripRow = input.tripUid ? trips.find(x => x.uid === input.tripUid) : undefined;
+ if (input.tripUid && !newTripRow) throw new Error("Selected trip was not found in the cloud.");
+ if (newTripRow?.record.status === "cancelled") throw new Error("Cannot attach a Lorry Hire voucher to a cancelled trip.");
+ if (newTripRow && newTripRow.uid !== oldTripRow?.uid && newTripRow.record.lorryHireUid && newTripRow.record.lorryHireUid !== current.uid) throw new Error("The selected trip already has another Lorry Hire voucher.");
+ const transporter = transporters.find(x => x.uid === input.transporterUid)?.record;
+ const vehicle = vehicles.find(x => x.uid === input.vehicleUid)?.record;
+ const driver = drivers.find(x => x.uid === input.driverUid)?.record;
+ if (input.transporterUid && !transporter) throw new Error("Selected transporter was not found in the cloud.");
+ if (input.vehicleUid && !vehicle) throw new Error("Selected vehicle was not found in the cloud.");
+ if (input.driverUid && !driver) throw new Error("Selected driver was not found in the cloud.");
+ const vehicleNumber = (vehicle?.registrationNumber || (input.vehicleNumberFallback ?? "").trim()).toUpperCase();
+ if (!vehicleNumber) throw new Error("Select a vehicle or enter a vehicle registration number.");
+ const calc = calculateFreightBreakdown({
+  method: input.freightMethod, rate: input.freightRate, quantity: input.quantity, unit: input.unit ?? "MT",
+  distanceKm: input.distanceKm, loadingCharges: input.loadingCharges, unloadingCharges: input.unloadingCharges,
+  waitingCharges: input.waitingCharges, otherExpenses: input.otherExpenses, advancePaid: input.advancePaid,
+  freightGstApplicable: input.freightGstApplicable, freightGstTreatment: input.freightGstTreatment,
+  freightGstRatePercent: input.freightGstRatePercent,
+ });
+ const now = new Date().toISOString();
+ const trip = newTripRow?.record;
+ const updated: LorryHireRecord = {
+  ...current.record, updatedAt: now, hireDate: input.hireDate, tripUid: trip?.uid, tripNumber: trip?.tripNumber,
+  transporterUid: transporter?.uid, transporterNameSnapshot: transporter?.name ?? "Direct / Market Lorry",
+  vehicleUid: vehicle?.uid, vehicleNumberSnapshot: vehicleNumber, driverUid: driver?.uid,
+  driverNameSnapshot: driver?.name ?? (input.driverNameFallback ?? "").trim(),
+  driverMobileSnapshot: driver?.mobile ?? (input.driverMobileFallback ?? "").trim(),
+  originLocation: input.originLocation.trim(), destinationLocation: input.destinationLocation.trim(),
+  quantity: roundWeight(input.quantity), unit: input.unit ?? "MT", distanceKm: input.distanceKm,
+  freightMethod: input.freightMethod, freightRate: roundCurrency(input.freightRate), agreedFreight: calc.agreedFreight,
+  loadingCharges: roundCurrency(Math.max(0, input.loadingCharges ?? 0)),
+  unloadingCharges: roundCurrency(Math.max(0, input.unloadingCharges ?? 0)),
+  waitingCharges: roundCurrency(Math.max(0, input.waitingCharges ?? 0)),
+  otherExpenses: roundCurrency(Math.max(0, input.otherExpenses ?? 0)),
+  totalPayableBeforeTax: calc.totalPayableBeforeTax, freightGstApplicable: Boolean(input.freightGstApplicable),
+  freightGstTreatment: input.freightGstApplicable ? input.freightGstTreatment ?? "none" : "none",
+  freightGstRatePercent: input.freightGstApplicable ? input.freightGstRatePercent ?? null : null,
+  freightGstAmount: calc.freightGstAmount, grandTotalPayable: calc.grandTotalPayable,
+  advancePaid: calc.advancePaid, balancePayable: calc.balancePayable, paymentStatus: calc.paymentStatus,
+  linkedPurchaseOrderUid: trip?.purchaseOrderUid, linkedSalesOrderUid: trip?.salesOrderUid,
+  notes: (input.notes ?? "").trim(),
+ };
+ const ops: CloudBatchOperation[] = [
+  {action:"update",table:"lorryHires",uid:current.uid,record:updated as LorryHireRecord & Record<string,unknown>,expectedRevision:current.revision},
+  {action:"create",table:"auditLogs",uid:uid("audit"),record:{...audit(current.uid,"update","Updated Lorry Hire Voucher "+current.record.voucherNumber+"; voucher number retained.")},expectedRevision:0},
+ ];
+ const costTotal = (h:LorryHireRecord) => roundCurrency(h.agreedFreight+h.loadingCharges+h.unloadingCharges+h.waitingCharges+h.otherExpenses);
+ const applyCosts = (base:Trip, h:LorryHireRecord, sign:1|-1):Trip => ({
+  ...base, freightAmount:roundCurrency(Math.max(0,base.freightAmount+sign*h.agreedFreight)),
+  loadingExpenses:roundCurrency(Math.max(0,base.loadingExpenses+sign*h.loadingCharges)),
+  unloadingExpenses:roundCurrency(Math.max(0,base.unloadingExpenses+sign*h.unloadingCharges)),
+  waitingCharges:roundCurrency(Math.max(0,(base.waitingCharges??0)+sign*h.waitingCharges)),
+  otherExpenses:roundCurrency(Math.max(0,base.otherExpenses+sign*h.otherExpenses)),
+  totalTripExpenses:roundCurrency(Math.max(0,base.totalTripExpenses+sign*costTotal(h))),
+  lorryHireUid:sign===1?current.uid:undefined, updatedAt:now,
+ });
+ if (oldTripRow && oldTripRow.uid === newTripRow?.uid) {
+  const base = removeLorryHireTripCosts(oldTripRow.record,current.record);
+  const next = applyCosts(base,updated,1);
+  ops.push({action:"update",table:"trips",uid:oldTripRow.uid,record:next as Trip & Record<string,unknown>,expectedRevision:oldTripRow.revision});
+ } else {
+  if (oldTripRow) {
+   const oldNext = removeLorryHireTripCosts(oldTripRow.record,current.record);
+   ops.push({action:"update",table:"trips",uid:oldTripRow.uid,record:{...oldNext,updatedAt:now} as Trip & Record<string,unknown>,expectedRevision:oldTripRow.revision});
+  }
+  if (newTripRow) {
+   const next = applyCosts(newTripRow.record,updated,1);
+   ops.push({action:"update",table:"trips",uid:newTripRow.uid,record:next as Trip & Record<string,unknown>,expectedRevision:newTripRow.revision});
+  }
+ }
+ for (const rel of relations.filter(x=>x.record.targetType==="lorry_hire"&&x.record.targetUid===current.uid)) {
+  ops.push({action:"delete",table:"documentRelations",uid:rel.uid,expectedRevision:rel.revision});
+ }
+ if (trip) {
+  const relation:DocumentRelation={uid:uid("rel"),sourceType:"trip",sourceUid:trip.uid,sourceNumber:trip.tripNumber,targetType:"lorry_hire",targetUid:current.uid,targetNumber:current.record.voucherNumber,relationType:"trip_to_lorry_hire",createdAt:now};
+  ops.push({action:"create",table:"documentRelations",uid:relation.uid,record:relation as DocumentRelation & Record<string,unknown>,expectedRevision:0});
+ }
+ if (ops.length > 40) throw new Error("Too many linked records to update this voucher atomically.");
+ await applyCloudBatch(ops);
+ return updated;
+}
