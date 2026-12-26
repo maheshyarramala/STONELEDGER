@@ -312,7 +312,7 @@ describe("cloud invoice reconciliation", () => {
     expect(issues.some(x => x.id === "advance-allocation-source-party:aa-invalid-1")).toBe(true);
     expect(issues.some(x => x.id === "advance-party:aa-invalid-1")).toBe(true);
     expect(issues.some(x => x.id === "advance-party:aa-invalid-3")).toBe(true);
-    expect(issues.some(x => x.id === "advance-target:aa-invalid-4")).toBe(true);
+    expect(issues.some(x => x.id === "advance-orphan:aa-invalid-4")).toBe(true);
     expect(issues.some(x => x.id === "advance-duplicate-allocation:adv-invalid:sales_invoice:si-1")).toBe(true);
   });
 
