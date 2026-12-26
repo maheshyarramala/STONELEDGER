@@ -5,6 +5,13 @@ import { buildNicBulkExportPayload, EWB_SCHEMA_VERSION, EWB_VALIDITY_RULE_VERSIO
 import { validateEwayBillRecord, type EwbValidationReport } from "./ewb/validation";
 
 export type CloudEwayBill = CloudRecord<EwayBillRecord>;
+export const EWB_STATUS_LABELS: Record<EwbStatus, string> = {
+  local_draft: "Local Draft", locally_validated: "Locally Validated", validation_failed: "Validation Errors",
+  ready_for_export: "Ready for Export", exported: "Exported (Not Gov-Generated)", awaiting_portal_submission: "Awaiting Portal Submission",
+  submitted: "Submitted", government_ewb_generated: "Gov E-Way Bill Generated", part_b_pending: "Part B Pending",
+  active: "Active (Portal)", updated: "Updated (Vehicle Changed)", rejected: "Rejected", cancelled: "Cancelled", expired: "Expired",
+};
+
 const uid=(p:string)=>p+"_"+crypto.randomUUID().replace(/-/g,"");
 const emptyAddress=()=>({line1:"",city:"",state:"",stateCode:"",pinCode:""});
 const audit=(entityType:string,entityUid:string,action:AuditLogEntry["action"],summary:string):AuditLogEntry=>({uid:uid("audit"),timestamp:new Date().toISOString(),entityType,entityUid,action,summary});
