@@ -13,11 +13,9 @@ import type {
   PurchaseOrder,
   Supplier,
   TransactionModel,
-  Vehicle,
-  Transporter,
 } from '@/src/db/types';
 import { formatDateIN, formatINR, getTodayISO, roundWeight } from '@/src/lib/format';
-import { listAllCloudRecords, type CloudRecord } from '@/src/lib/cloudData';
+import { type CloudRecord } from '@/src/lib/cloudData';
 import {
   cancelCloudPurchaseInvoice,
   finalizeCloudPurchaseInvoice,
@@ -126,23 +124,15 @@ export function PurchaseInvoicesPanel({
   const [records, setRecords] = React.useState<PurchaseInvoice[]>([]);
   const [recordRows, setRecordRows] = React.useState<CloudRecord<PurchaseInvoice>[]>([]);
   const [detailLogs, setDetailLogs] = React.useState<AuditLogEntry[]>([]);
-  const [savedVehicles, setSavedVehicles] = React.useState<Vehicle[]>([]);
-  const [savedTransporters, setSavedTransporters] = React.useState<Transporter[]>([]);
   const [cloudLoading, setCloudLoading] = React.useState(true);
   const [cloudError, setCloudError] = React.useState<string | null>(null);
 
   const refreshCloudRecords = React.useCallback(async () => {
     setCloudError(null);
     try {
-      const [invoiceRows, vehicles, transporters] = await Promise.all([
-        loadCloudPurchaseInvoiceRecords(),
-        listAllCloudRecords<Vehicle>('vehicles'),
-        listAllCloudRecords<Transporter>('transporters'),
-      ]);
+      const invoiceRows = await loadCloudPurchaseInvoiceRecords();
       setRecordRows(invoiceRows);
       setRecords(invoiceRows.map((row) => row.record));
-      setSavedVehicles(vehicles.map((row) => row.record));
-      setSavedTransporters(transporters.map((row) => row.record));
     } catch (error) {
       setCloudError(error instanceof Error ? error.message : 'Unable to load purchase invoices from the central database.');
       throw error;
