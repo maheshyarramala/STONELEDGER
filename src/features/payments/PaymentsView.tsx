@@ -19,7 +19,6 @@ import {
   getExpenseOutstanding,
   isLorryHireEligibleForTransporterPayment,
   getLorryHireOutstanding,
-  isLorryHireEligibleForTransporterPayment,
 } from '@/src/lib/finance';
 import {
   generateAdvanceStatementPdf,
