@@ -21,7 +21,7 @@ export function PWAStatusBar() {
           <div className="flex items-start gap-2 sm:items-center">
             <WifiOff className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700 sm:mt-0" aria-hidden="true" />
             <span>
-              <strong>Offline Mode:</strong> All local records, billing, PDFs, and backups continue to work offline. Government E-Way Bill portal steps require internet.
+              <strong>Offline:</strong> StoneLedger uses a shared Cloudflare D1 cloud database. Reading or saving records requires an internet connection; changes are not queued locally.
             </span>
           </div>
         </div>
@@ -69,7 +69,7 @@ export function PWAStatusBar() {
         >
           <div className="flex min-w-0 items-center gap-2">
             <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-700" aria-hidden="true" />
-            <span className="leading-snug">StoneLedger is cached and ready for offline use on this device.</span>
+            <span className="leading-snug">App shell cached for faster loading. Reading or saving records requires Cloudflare D1 connectivity.</span>
           </div>
           <button
             type="button"

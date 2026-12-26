@@ -56,7 +56,19 @@ export const onRequestPut: PagesFunction<Env> = async ({ request, env, params })
     "INSERT INTO cloud_audit_log(id,actor_user_id,action,table_name,record_uid,details_json,created_at) SELECT ?,?,?,?,?,?,? WHERE changes() = 1"
   ).bind(crypto.randomUUID(), user.id, body.expectedRevision === 0 ? "record_created" : "record_updated",
     table, uid, JSON.stringify({ revision: body.expectedRevision + 1 }), now);
-  const results = await env.DB.batch([write, audit]);
+  let results: D1Result[];
+  try {
+    results = await env.DB.batch([write, audit]);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (/UNIQUE constraint/i.test(msg)) {
+      return json(
+        { error: "A duplicate document number, slip number, voucher, or key already exists in the cloud database.", code: "UNIQUE_CONFLICT" },
+        409
+      );
+    }
+    throw err;
+  }
   if (!results[0]?.meta.changes) return fail("Record changed elsewhere or already exists. Refresh before saving.", 409);
   return json({ success: true, uid, revision: body.expectedRevision + 1, updatedAt: now });
 };

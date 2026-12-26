@@ -15,12 +15,17 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env, params })
   const table = params.table ?? "";
   if (!TABLES.has(table)) return fail("Unknown business record collection.", 404);
   const url = new URL(request.url);
-  const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit") ?? 100) || 100));
-  const offset = Math.max(0, Number(url.searchParams.get("offset") ?? 0) || 0);
+  const rawLimit = Number(url.searchParams.get("limit") ?? 100);
+  const limit = Number.isFinite(rawLimit) ? Math.min(500, Math.max(1, Math.floor(rawLimit))) : 100;
+  const rawOffset = Number(url.searchParams.get("offset") ?? 0);
+  const offset = Number.isFinite(rawOffset) ? Math.max(0, Math.floor(rawOffset)) : 0;
+  const orderDir = (url.searchParams.get("order") ?? "asc").toLowerCase() === "desc" ? "DESC" : "ASC";
+  const sql =
+    orderDir === "DESC"
+      ? "SELECT record_uid, payload_json, revision, created_at, updated_at FROM business_records WHERE table_name = ? ORDER BY created_at DESC, record_uid DESC LIMIT ? OFFSET ?"
+      : "SELECT record_uid, payload_json, revision, created_at, updated_at FROM business_records WHERE table_name = ? ORDER BY created_at ASC, record_uid ASC LIMIT ? OFFSET ?";
   const [rows, count] = await Promise.all([
-    env.DB.prepare(
-      "SELECT record_uid, payload_json, revision, created_at, updated_at FROM business_records WHERE table_name = ? ORDER BY created_at, record_uid LIMIT ? OFFSET ?"
-    ).bind(table, limit, offset).all<RecordRow>(),
+    env.DB.prepare(sql).bind(table, limit, offset).all<RecordRow>(),
     env.DB.prepare("SELECT COUNT(*) AS total FROM business_records WHERE table_name = ?")
       .bind(table).first<{ total: number }>(),
   ]);

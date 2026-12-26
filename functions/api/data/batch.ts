@@ -83,8 +83,18 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
 
   try {
     await env.DB.batch(statements);
-  } catch {
-    return fail("Cloud batch was not applied. A record may have changed on another device; refresh and retry.", 409);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : "";
+    if (/UNIQUE constraint/i.test(msg)) {
+      return json(
+        { error: "A duplicate document number, slip number, voucher, or idempotency key already exists in the cloud database.", code: "UNIQUE_CONFLICT" },
+        409
+      );
+    }
+    return json(
+      { error: "Cloud batch was not applied. A record may have changed on another device; refresh and retry.", code: "REVISION_CONFLICT" },
+      409
+    );
   }
   return json({ success: true, committedAt: now, results });
 };

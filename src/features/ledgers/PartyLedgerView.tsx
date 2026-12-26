@@ -1,10 +1,8 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
-import { BookMarked, BookOpen, Download, FileText, Plus } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
-import { saveFinancialAdjustment } from '@/src/db/finance';
+import { BookMarked, BookOpen, Download, FileText, Plus, RefreshCw } from 'lucide-react';
+import { listAllCloudRecords, subscribeCloudDataChanges } from '@/src/lib/cloudData';
+import { saveCloudFinancialAdjustment } from '@/src/lib/cloudWorkspace';
 import {
   AGEING_BUCKET_LABELS,
   buildCustomerLedger,
@@ -15,7 +13,19 @@ import {
 import { downloadCsv } from '@/src/lib/finance/csv';
 import { generatePartyLedgerPdf } from '@/src/lib/pdf/financePdf';
 import { formatDateIN, formatINR, getTodayISO } from '@/src/lib/format';
-import type { AppSettings, BusinessProfile } from '@/src/db/types';
+import type {
+  AdvanceAllocationRecord,
+  AdvanceRecord,
+  AppSettings,
+  BusinessProfile,
+  Customer,
+  FinancialAdjustmentRecord,
+  OpeningBalanceRecord,
+  PaymentRecord,
+  PurchaseInvoice,
+  SalesInvoice,
+  Supplier,
+} from '@/src/db/types';
 import { OrderDocumentPreviewModal } from '@/src/components/shared/OrderDocumentPreviewModal';
 import { Button } from '@/src/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/src/components/ui/card';
@@ -67,43 +77,74 @@ export function PartyLedgerView({ mode, settings }: PartyLedgerViewProps) {
   const [previewFile, setPreviewFile] = React.useState('');
   const [previewBytes, setPreviewBytes] = React.useState<Uint8Array | null>(null);
 
-  const data = useLiveQuery(async () => {
-    const [
-      biz,
-      customers,
-      suppliers,
-      salesInvoices,
-      purchaseInvoices,
-      payments,
-      advances,
-      advanceAllocations,
-      openingBalances,
-      adjustments,
-    ] = await Promise.all([
-      getActiveBusinessProfile(db),
-      db.customers.toArray(),
-      db.suppliers.toArray(),
-      db.salesInvoices.toArray(),
-      db.purchaseInvoices.toArray(),
-      db.payments.toArray(),
-      db.advances.toArray(),
-      db.advanceAllocations.toArray(),
-      db.openingBalances.toArray(),
-      db.financialAdjustments.toArray(),
-    ]);
-    return {
-      biz: biz as BusinessProfile | undefined,
-      customers,
-      suppliers,
-      salesInvoices,
-      purchaseInvoices,
-      payments,
-      advances,
-      advanceAllocations,
-      openingBalances,
-      adjustments,
-    };
+  const [savingAdj, setSavingAdj] = React.useState(false);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [data, setData] = React.useState<{
+    biz?: BusinessProfile;
+    customers: Customer[];
+    suppliers: Supplier[];
+    salesInvoices: SalesInvoice[];
+    purchaseInvoices: PurchaseInvoice[];
+    payments: PaymentRecord[];
+    advances: AdvanceRecord[];
+    advanceAllocations: AdvanceAllocationRecord[];
+    openingBalances: OpeningBalanceRecord[];
+    adjustments: FinancialAdjustmentRecord[];
+  } | null>(null);
+
+  const loadLedgerData = React.useCallback(async () => {
+    setLoadError(null);
+    try {
+      const [
+        bizRows,
+        customers,
+        suppliers,
+        salesInvoices,
+        purchaseInvoices,
+        payments,
+        advances,
+        advanceAllocations,
+        openingBalances,
+        adjustments,
+      ] = await Promise.all([
+        listAllCloudRecords<BusinessProfile>('businessProfiles'),
+        listAllCloudRecords<Customer>('customers'),
+        listAllCloudRecords<Supplier>('suppliers'),
+        listAllCloudRecords<SalesInvoice>('salesInvoices'),
+        listAllCloudRecords<PurchaseInvoice>('purchaseInvoices'),
+        listAllCloudRecords<PaymentRecord>('payments'),
+        listAllCloudRecords<AdvanceRecord>('advances'),
+        listAllCloudRecords<AdvanceAllocationRecord>('advanceAllocations'),
+        listAllCloudRecords<OpeningBalanceRecord>('openingBalances'),
+        listAllCloudRecords<FinancialAdjustmentRecord>('financialAdjustments'),
+      ]);
+      const profiles = bizRows.map((r) => r.record);
+      const biz =
+        profiles.find((p) => p.isActive) ??
+        [...profiles].sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
+      setData({
+        biz,
+        customers: customers.map((r) => r.record),
+        suppliers: suppliers.map((r) => r.record),
+        salesInvoices: salesInvoices.map((r) => r.record),
+        purchaseInvoices: purchaseInvoices.map((r) => r.record),
+        payments: payments.map((r) => r.record),
+        advances: advances.map((r) => r.record),
+        advanceAllocations: advanceAllocations.map((r) => r.record),
+        openingBalances: openingBalances.map((r) => r.record),
+        adjustments: adjustments.map((r) => r.record),
+      });
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load ledger data from Cloudflare D1.');
+    }
   }, []);
+
+  React.useEffect(() => {
+    void loadLedgerData();
+    return subscribeCloudDataChanges(() => {
+      void loadLedgerData();
+    });
+  }, [loadLedgerData]);
 
   const parties = React.useMemo(() => {
     if (!data) return [];
@@ -160,9 +201,10 @@ export function PartyLedgerView({ mode, settings }: PartyLedgerViewProps) {
 
   const handleSaveAdjustment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!ledger) return;
+    if (!ledger || savingAdj) return;
+    setSavingAdj(true);
     try {
-      await saveFinancialAdjustment({
+      await saveCloudFinancialAdjustment({
         adjustmentDate: adjDate,
         partyType: mode,
         partyUid: ledger.partyUid,
@@ -172,13 +214,16 @@ export function PartyLedgerView({ mode, settings }: PartyLedgerViewProps) {
         reason: adjReason,
         linkedDocumentNumber: adjRef || undefined,
       });
-      toast.success('Financial adjustment recorded.');
+      toast.success('Financial adjustment saved to cloud.');
       setAdjOpen(false);
       setAdjAmount('');
       setAdjReason('');
       setAdjRef('');
+      await loadLedgerData();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save adjustment.');
+    } finally {
+      setSavingAdj(false);
     }
   };
 
@@ -232,6 +277,10 @@ export function PartyLedgerView({ mode, settings }: PartyLedgerViewProps) {
         </div>
 
         <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" onClick={() => void loadLedgerData()}>
+            <RefreshCw className="h-4 w-4" />
+            Refresh
+          </Button>
           <Button type="button" variant="outline" disabled={!ledger} onClick={() => setAdjOpen(true)}>
             <Plus className="h-4 w-4" />
             Record Adjustment
@@ -246,6 +295,12 @@ export function PartyLedgerView({ mode, settings }: PartyLedgerViewProps) {
           </Button>
         </div>
       </div>
+
+      {loadError && (
+        <div role="alert" className="rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+          {loadError}
+        </div>
+      )}
 
       {/* Filters */}
       <Card>
@@ -487,7 +542,7 @@ export function PartyLedgerView({ mode, settings }: PartyLedgerViewProps) {
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setAdjOpen(false)}>Cancel</Button>
-              <Button type="submit">Save Adjustment</Button>
+              <Button type="submit" disabled={savingAdj}>{savingAdj ? 'Saving...' : 'Save Adjustment'}</Button>
             </DialogFooter>
           </form>
         </DialogContent>

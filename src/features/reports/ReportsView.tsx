@@ -1,8 +1,7 @@
 import React from 'react';
 import { CloudFinanceReconciliation } from './CloudFinanceReconciliation';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
-import { AlertTriangle, BarChart3, Download, FileText } from 'lucide-react';
+import { AlertTriangle, BarChart3, Download, FileText, RefreshCw } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -13,8 +12,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
+import { listAllCloudRecords, subscribeCloudDataChanges } from '@/src/lib/cloudData';
 import {
   AGEING_BUCKET_LABELS,
   buildTransporterPayableSummaries,
@@ -31,7 +29,25 @@ import {
   generateSalesReportPdf,
 } from '@/src/lib/pdf/financePdf';
 import { formatINR, formatQuantity, getTodayISO, roundCurrency } from '@/src/lib/format';
-import type { AppSettings, BusinessProfile } from '@/src/db/types';
+import type {
+  AdvanceRecord,
+  AppSettings,
+  BusinessProfile,
+  Customer,
+  ExpenseCategoryRecord,
+  ExpenseRecord,
+  FinancialAdjustmentRecord,
+  LorryHireRecord,
+  OpeningBalanceRecord,
+  PaymentRecord,
+  PurchaseInvoice,
+  PurchaseOrder,
+  SalesInvoice,
+  SalesOrder,
+  Supplier,
+  Transporter,
+  Trip,
+} from '@/src/db/types';
 import { OrderDocumentPreviewModal } from '@/src/components/shared/OrderDocumentPreviewModal';
 import { Button } from '@/src/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/src/components/ui/card';
@@ -64,63 +80,99 @@ export function ReportsView({ settings }: ReportsViewProps) {
   const [previewFile, setPreviewFile] = React.useState('');
   const [previewBytes, setPreviewBytes] = React.useState<Uint8Array | null>(null);
 
-  const raw = useLiveQuery(async () => {
-    const [
-      biz,
-      salesInvoices,
-      purchaseInvoices,
-      purchaseOrders,
-      salesOrders,
-      trips,
-      lorryHires,
-      payments,
-      advances,
-      manualExpenses,
-      customers,
-      suppliers,
-      transporters,
-      openingBalances,
-      adjustments,
-      categories,
-    ] = await Promise.all([
-      getActiveBusinessProfile(db),
-      db.salesInvoices.toArray(),
-      db.purchaseInvoices.toArray(),
-      db.purchaseOrders.toArray(),
-      db.salesOrders.toArray(),
-      db.trips.toArray(),
-      db.lorryHires.toArray(),
-      db.payments.toArray(),
-      db.advances.toArray(),
-      db.expenses.toArray(),
-      db.customers.toArray(),
-      db.suppliers.toArray(),
-      db.transporters.toArray(),
-      db.openingBalances.toArray(),
-      db.financialAdjustments.toArray(),
-      db.expenseCategories.toArray(),
-    ]);
-    const categoryLabels: Record<string, string> = { ...EXPENSE_CATEGORY_LABELS };
-    for (const c of categories) categoryLabels[c.slug] = c.label;
-    return {
-      biz: biz as BusinessProfile | undefined,
-      salesInvoices,
-      purchaseInvoices,
-      purchaseOrders,
-      salesOrders,
-      trips,
-      lorryHires,
-      payments,
-      advances,
-      manualExpenses,
-      customers,
-      suppliers,
-      transporters,
-      openingBalances,
-      adjustments,
-      categoryLabels,
-    };
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [raw, setRaw] = React.useState<{
+    biz?: BusinessProfile;
+    salesInvoices: SalesInvoice[];
+    purchaseInvoices: PurchaseInvoice[];
+    purchaseOrders: PurchaseOrder[];
+    salesOrders: SalesOrder[];
+    trips: Trip[];
+    lorryHires: LorryHireRecord[];
+    payments: PaymentRecord[];
+    advances: AdvanceRecord[];
+    manualExpenses: ExpenseRecord[];
+    customers: Customer[];
+    suppliers: Supplier[];
+    transporters: Transporter[];
+    openingBalances: OpeningBalanceRecord[];
+    adjustments: FinancialAdjustmentRecord[];
+    categoryLabels: Record<string, string>;
+  } | null>(null);
+
+  const loadReports = React.useCallback(async () => {
+    setLoadError(null);
+    try {
+      const [
+        bizRows,
+        salesInvoices,
+        purchaseInvoices,
+        purchaseOrders,
+        salesOrders,
+        trips,
+        lorryHires,
+        payments,
+        advances,
+        manualExpenses,
+        customers,
+        suppliers,
+        transporters,
+        openingBalances,
+        adjustments,
+        categories,
+      ] = await Promise.all([
+        listAllCloudRecords<BusinessProfile>('businessProfiles'),
+        listAllCloudRecords<SalesInvoice>('salesInvoices'),
+        listAllCloudRecords<PurchaseInvoice>('purchaseInvoices'),
+        listAllCloudRecords<PurchaseOrder>('purchaseOrders'),
+        listAllCloudRecords<SalesOrder>('salesOrders'),
+        listAllCloudRecords<Trip>('trips'),
+        listAllCloudRecords<LorryHireRecord>('lorryHires'),
+        listAllCloudRecords<PaymentRecord>('payments'),
+        listAllCloudRecords<AdvanceRecord>('advances'),
+        listAllCloudRecords<ExpenseRecord>('expenses'),
+        listAllCloudRecords<Customer>('customers'),
+        listAllCloudRecords<Supplier>('suppliers'),
+        listAllCloudRecords<Transporter>('transporters'),
+        listAllCloudRecords<OpeningBalanceRecord>('openingBalances'),
+        listAllCloudRecords<FinancialAdjustmentRecord>('financialAdjustments'),
+        listAllCloudRecords<ExpenseCategoryRecord>('expenseCategories'),
+      ]);
+      const profiles = bizRows.map((r) => r.record);
+      const biz =
+        profiles.find((p) => p.isActive) ??
+        [...profiles].sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
+      const categoryLabels: Record<string, string> = { ...EXPENSE_CATEGORY_LABELS };
+      for (const c of categories) categoryLabels[c.record.slug] = c.record.label;
+      setRaw({
+        biz,
+        salesInvoices: salesInvoices.map((r) => r.record),
+        purchaseInvoices: purchaseInvoices.map((r) => r.record),
+        purchaseOrders: purchaseOrders.map((r) => r.record),
+        salesOrders: salesOrders.map((r) => r.record),
+        trips: trips.map((r) => r.record),
+        lorryHires: lorryHires.map((r) => r.record),
+        payments: payments.map((r) => r.record),
+        advances: advances.map((r) => r.record),
+        manualExpenses: manualExpenses.map((r) => r.record),
+        customers: customers.map((r) => r.record),
+        suppliers: suppliers.map((r) => r.record),
+        transporters: transporters.map((r) => r.record),
+        openingBalances: openingBalances.map((r) => r.record),
+        adjustments: adjustments.map((r) => r.record),
+        categoryLabels,
+      });
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load reports from Cloudflare D1.');
+    }
   }, []);
+
+  React.useEffect(() => {
+    void loadReports();
+    return subscribeCloudDataChanges(() => {
+      void loadReports();
+    });
+  }, [loadReports]);
 
   const report = React.useMemo(() => {
     if (!raw) return null;
@@ -164,8 +216,19 @@ export function ReportsView({ settings }: ReportsViewProps) {
     }
   };
 
+  if (loadError && !report) {
+    return (
+      <div role="alert" className="mx-auto max-w-lg rounded-md border border-rose-200 bg-rose-50 p-6 text-center space-y-3">
+        <p className="text-sm font-medium text-rose-800">{loadError}</p>
+        <Button type="button" variant="outline" size="sm" onClick={() => void loadReports()}>
+          <RefreshCw className="h-4 w-4" /> Retry Loading Reports
+        </Button>
+      </div>
+    );
+  }
+
   if (!report) {
-    return <div className="py-12 text-center text-sm text-muted-foreground">Computing live reports from IndexedDB...</div>;
+    return <div className="py-12 text-center text-sm text-muted-foreground">Computing live reports from Cloudflare D1...</div>;
   }
 
   return (

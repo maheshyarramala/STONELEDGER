@@ -1,5 +1,5 @@
 import React from 'react';
-import { Menu, Wifi, WifiOff } from 'lucide-react';
+import { Cloud, CloudOff, LogOut, Menu, RefreshCw } from 'lucide-react';
 import { NAV_GROUPS, NAV_MODULES, getModuleById, type ModuleId } from '@/src/config/navigation';
 import { Button } from '@/src/components/ui/button';
 import { Sheet, SheetContent } from '@/src/components/ui/sheet';
@@ -45,9 +45,11 @@ interface SidebarContentProps {
   activeModule: ModuleId;
   onSelect: (id: ModuleId) => void;
   activeFY: string;
+  user?: { username: string; email: string };
+  onSignOut?: () => void;
 }
 
-function SidebarContent({ activeModule, onSelect, activeFY }: SidebarContentProps) {
+function SidebarContent({ activeModule, onSelect, activeFY, user, onSignOut }: SidebarContentProps) {
   return (
     <div className="flex h-full flex-col bg-navy-900 text-slate-100">
       <div className="flex h-16 shrink-0 items-center px-5 border-b border-navy-800">
@@ -98,14 +100,31 @@ function SidebarContent({ activeModule, onSelect, activeFY }: SidebarContentProp
         })}
       </nav>
 
-      <div className="shrink-0 border-t border-navy-800 px-5 py-3.5 text-xs text-slate-300">
+      <div className="shrink-0 border-t border-navy-800 px-5 py-3.5 text-xs text-slate-300 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <span>Active FY</span>
           <span className="font-mono font-medium text-white tabular-nums">{activeFY}</span>
         </div>
-        <div className="mt-1 text-[11px] text-slate-400">
-          Stored locally in IndexedDB
+        <div className="text-[11px] text-slate-400">
+          Shared Cloudflare D1 database
         </div>
+        {user && (
+          <div className="flex items-center justify-between gap-2 border-t border-navy-800 pt-2">
+            <span className="truncate text-[11px] text-slate-200" title={user.email}>
+              {user.username}
+            </span>
+            {onSignOut && (
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-slate-300 hover:bg-navy-800 hover:text-white"
+              >
+                <LogOut className="h-3 w-3" aria-hidden="true" />
+                Sign out
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -115,10 +134,25 @@ interface AppShellProps {
   activeModule: ModuleId;
   onSelectModule: (id: ModuleId) => void;
   activeFY: string;
+  user?: { username: string; email: string };
+  cloudRecordCount?: number;
+  refreshing?: boolean;
+  onRefresh?: () => void;
+  onSignOut?: () => void;
   children: React.ReactNode;
 }
 
-export function AppShell({ activeModule, onSelectModule, activeFY, children }: AppShellProps) {
+export function AppShell({
+  activeModule,
+  onSelectModule,
+  activeFY,
+  user,
+  cloudRecordCount,
+  refreshing = false,
+  onRefresh,
+  onSignOut,
+  children,
+}: AppShellProps) {
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [isOnline, setIsOnline] = React.useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -146,13 +180,25 @@ export function AppShell({ activeModule, onSelectModule, activeFY, children }: A
     <div className="min-h-screen bg-background text-foreground">
       {/* Desktop fixed navy sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-[256px] lg:block border-r border-navy-800">
-        <SidebarContent activeModule={activeModule} onSelect={handleSelect} activeFY={activeFY} />
+        <SidebarContent
+          activeModule={activeModule}
+          onSelect={handleSelect}
+          activeFY={activeFY}
+          user={user}
+          onSignOut={onSignOut}
+        />
       </aside>
 
       {/* Mobile slide-over drawer */}
       <Sheet open={mobileMenuOpen} onOpenChange={setMobileMenuOpen}>
         <SheetContent side="left" className="p-0" aria-describedby={undefined}>
-          <SidebarContent activeModule={activeModule} onSelect={handleSelect} activeFY={activeFY} />
+          <SidebarContent
+            activeModule={activeModule}
+            onSelect={handleSelect}
+            activeFY={activeFY}
+            user={user}
+            onSignOut={onSignOut}
+          />
         </SheetContent>
       </Sheet>
 
@@ -184,23 +230,41 @@ export function AppShell({ activeModule, onSelectModule, activeFY, children }: A
             </div>
           </div>
 
-          <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <div
               className="hidden sm:flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap"
-              title="All business data is stored locally in your browser IndexedDB."
+              title="All business data is stored in the shared Cloudflare D1 cloud database."
             >
               {isOnline ? (
                 <>
-                  <Wifi className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
-                  <span>Online · Local DB</span>
+                  <Cloud className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                  <span>
+                    Cloud Connected
+                    {typeof cloudRecordCount === 'number' ? ` · ${cloudRecordCount}` : ''}
+                  </span>
                 </>
               ) : (
                 <>
-                  <WifiOff className="h-3.5 w-3.5 text-amber-700" aria-hidden="true" />
-                  <span>Offline Mode</span>
+                  <CloudOff className="h-3.5 w-3.5 text-rose-700" aria-hidden="true" />
+                  <span>Offline · Cloud Unavailable</span>
                 </>
               )}
             </div>
+
+            {onRefresh && (
+              <Button
+                type="button"
+                variant="outline"
+                size="icon"
+                className="h-9 w-9"
+                disabled={refreshing}
+                onClick={onRefresh}
+                aria-label="Refresh cloud data"
+                title="Refresh cloud data"
+              >
+                <RefreshCw className={cn('h-4 w-4', refreshing && 'animate-spin')} />
+              </Button>
+            )}
 
             <Button
               type="button"
@@ -209,7 +273,7 @@ export function AppShell({ activeModule, onSelectModule, activeFY, children }: A
               className="h-9 px-3 text-xs sm:text-sm"
               onClick={() => onSelectModule(activeModule === 'settings' ? 'dashboard' : 'settings')}
             >
-              {activeModule === 'settings' ? 'Back to Dashboard' : 'Settings & DB'}
+              {activeModule === 'settings' ? 'Back to Dashboard' : 'Settings & Cloud'}
             </Button>
           </div>
         </header>
@@ -223,7 +287,7 @@ export function AppShell({ activeModule, onSelectModule, activeFY, children }: A
         <footer className="border-t border-border bg-card px-4 py-3 sm:px-6 lg:px-8 text-xs text-muted-foreground">
           <div className="mx-auto flex w-full max-w-[1280px] flex-wrap items-center justify-between gap-2">
             <span>STONELEDGER · Every Trip. Every Invoice. Every Rupee.</span>
-            <span>Local-only browser storage · No external cloud transmission</span>
+            <span>Shared Cloudflare D1 database · Authenticated access</span>
           </div>
         </footer>
       </div>

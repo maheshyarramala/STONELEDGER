@@ -31,7 +31,13 @@ async function cloudStatus():Promise<Status>{
  if(!response.ok) throw new Error(data.error||"Unable to inspect cloud database.");
  return data;
 }
-export function CloudMigrationWizard(){
+export function CloudMigrationWizard({
+  onComplete,
+  onSkip,
+}: {
+  onComplete?: () => void;
+  onSkip?: () => void;
+} = {}) {
  const [busy,setBusy]=React.useState(false),[error,setError]=React.useState(""),[message,setMessage]=React.useState("");
  const [local,setLocal]=React.useState<LocalSnapshot|null>(null),[cloud,setCloud]=React.useState<Status|null>(null);
  const [progress,setProgress]=React.useState(0),[complete,setComplete]=React.useState(false);
@@ -91,12 +97,17 @@ export function CloudMigrationWizard(){
   <header className="rounded-2xl bg-[#0F2442] p-7 text-white"><div className="text-xs font-semibold uppercase tracking-[.18em] text-blue-200">StoneLedger · Cloud migration</div><h1 className="mt-2 text-2xl font-bold">Move existing records to the shared cloud database</h1><p className="mt-2 text-sm leading-6 text-blue-100">This copies your local records to D1. It does not delete or alter the original IndexedDB data.</p></header>
   <div className="grid gap-4 sm:grid-cols-2"><Stat label="Local records ready" value={local?.total??"—"}/><Stat label="Cloud records currently stored" value={cloud?.total??"—"}/></div>
   <section className="rounded-xl border border-slate-200 bg-white p-5"><h2 className="font-semibold">Collections included ({ALL_TABLE_NAMES.length})</h2><div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-3">{ALL_TABLE_NAMES.map((name:TableName)=><div key={name} className="flex justify-between gap-2"><span className="truncate text-slate-600">{name}</span><span className="font-mono text-slate-900">{local?.tables[name]?.length??"—"}</span></div>)}</div></section>
-  <section className="rounded-xl border border-amber-200 bg-amber-50 p-5"><h2 className="font-semibold text-amber-950">Before you start</h2><ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-amber-900"><li>Keep this browser open and do not edit local business records during migration.</li><li>Import is permitted only when the cloud database is empty.</li><li>Large embedded attachments may exceed a record-size limit; the migration will stop without deleting local data.</li><li>After migration, both devices must use the same shared account. ERP modules are not yet switched to cloud mode in this preview.</li></ul><label className="mt-4 flex items-start gap-3 text-sm font-medium text-amber-950"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} className="mt-1"/>I have an independent encrypted backup and will not edit local records while the migration runs.</label></section>
+  <section className="rounded-xl border border-amber-200 bg-amber-50 p-5"><h2 className="font-semibold text-amber-950">Before you start</h2><ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-amber-900"><li>Keep this browser open and do not edit local business records during migration.</li><li>Import is permitted only when the cloud database is empty.</li><li>Large embedded attachments may exceed a record-size limit; the migration will stop without deleting local data.</li><li>After migration, both devices share the same Cloudflare D1 records in real time.</li></ul><label className="mt-4 flex items-start gap-3 text-sm font-medium text-amber-950"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} className="mt-1"/>I have an independent encrypted backup and will not edit local records while the migration runs.</label></section>
   {busy&&<section className="rounded-xl border border-slate-200 bg-white p-5"><div className="flex justify-between text-sm"><span>Copying records</span><span>{progress}%</span></div><div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100"><div className="h-full bg-blue-700 transition-all" style={{width:progress+"%"}}/></div></section>}
   {error&&<p role="alert" className="rounded-lg bg-rose-50 p-4 text-sm text-rose-800">{error}</p>}
   {message&&<p role="status" className="rounded-lg bg-emerald-50 p-4 text-sm text-emerald-800">{message}</p>}
-  <div className="flex flex-wrap gap-3"><button disabled={busy} onClick={()=>void refresh()} className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold">Refresh counts</button><button disabled={busy||!local||!cloud||!confirmed||cloud.total>0||complete} onClick={()=>void migrate()} className="rounded-lg bg-[#0F2442] px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{busy?"Migrating…":"Start verified cloud copy"}</button><button disabled={busy} onClick={async()=>{await fetch("/api/auth/logout",{method:"POST",credentials:"same-origin"});window.location.reload();}} className="ml-auto rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold">Sign out</button></div>
-  <p className="text-xs leading-5 text-slate-500">This migration tool is a preparation step. Do not use this preview for daily invoicing until the cloud data adapter and all ERP modules have been migrated and tested.</p>
+  <div className="flex flex-wrap gap-3">
+   <button disabled={busy} onClick={()=>void refresh()} className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold">Refresh counts</button>
+   <button disabled={busy||!local||!cloud||!confirmed||cloud.total>0||complete} onClick={()=>void migrate()} className="rounded-lg bg-[#0F2442] px-5 py-2.5 text-sm font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50">{busy?"Migrating…":"Start verified cloud copy"}</button>
+   {(complete || (cloud && cloud.total>0)) && onComplete && <button type="button" onClick={onComplete} className="rounded-lg bg-emerald-700 px-5 py-2.5 text-sm font-semibold text-white">Open Cloud Workspace</button>}
+   {onSkip && !complete && (!cloud || cloud.total===0) && <button type="button" disabled={busy} onClick={onSkip} className="rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold">Start with empty cloud DB</button>}
+   <button disabled={busy} onClick={async()=>{await fetch("/api/auth/logout",{method:"POST",credentials:"same-origin"});window.location.reload();}} className="ml-auto rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm font-semibold">Sign out</button>
+  </div>
  </section></main>;
 }
 function Stat({label,value}:{label:string;value:number|string}){return <div className="rounded-xl border border-slate-200 bg-white p-5"><p className="text-sm text-slate-500">{label}</p><p className="mt-1 text-2xl font-bold text-[#0F2442]">{value}</p></div>;}

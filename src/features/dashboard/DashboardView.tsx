@@ -1,6 +1,5 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { AlertCircle, ArrowRight, Database, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { AlertCircle, ArrowRight, Cloud, RefreshCw, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -11,8 +10,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { db } from '@/src/db/database';
-import { getAllTableCounts } from '@/src/db/integrity';
+import { fetchCloudStatus, listAllCloudRecords, subscribeCloudDataChanges } from '@/src/lib/cloudData';
 import { NAV_MODULES, type ModuleId } from '@/src/config/navigation';
 import {
   computeFinancialReport,
@@ -33,7 +31,28 @@ import {
   TableHeader,
   TableRow,
 } from '@/src/components/ui/table';
-import type { AppSettings } from '@/src/db/types';
+import type {
+  AdvanceRecord,
+  AppSettings,
+  BusinessProfile,
+  Customer,
+  Dispatch,
+  EwayBillRecord,
+  ExpenseCategoryRecord,
+  ExpenseRecord,
+  FinancialAdjustmentRecord,
+  LorryHireRecord,
+  OpeningBalanceRecord,
+  PaymentRecord,
+  Product,
+  PurchaseInvoice,
+  PurchaseOrder,
+  SalesInvoice,
+  SalesOrder,
+  Supplier,
+  Transporter,
+  Trip,
+} from '@/src/db/types';
 
 interface DashboardViewProps {
   settings: AppSettings;
@@ -49,77 +68,118 @@ export function DashboardView({ settings, onNavigate }: DashboardViewProps) {
   const [dateFrom, setDateFrom] = React.useState('');
   const [dateTo, setDateTo] = React.useState('');
   const [backupBannerDismissed, setBackupBannerDismissed] = React.useState(false);
+  const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [raw, setRaw] = React.useState<{
+    salesInvoices: SalesInvoice[];
+    purchaseOrders: PurchaseOrder[];
+    salesOrders: SalesOrder[];
+    purchaseInvoices: PurchaseInvoice[];
+    trips: Trip[];
+    lorryHires: LorryHireRecord[];
+    dispatches: Dispatch[];
+    ewayBills: EwayBillRecord[];
+    payments: PaymentRecord[];
+    advances: AdvanceRecord[];
+    manualExpenses: ExpenseRecord[];
+    customers: Customer[];
+    suppliers: Supplier[];
+    transporters: Transporter[];
+    openingBalances: OpeningBalanceRecord[];
+    adjustments: FinancialAdjustmentRecord[];
+    categoryLabels: Record<string, string>;
+    totalTables: number;
+    totalCloudRecords: number;
+    hasBusinessProfile: boolean;
+    productCount: number;
+  } | null>(null);
   const backupReminder = React.useMemo(() => getBackupReminderStatus(settings), [settings]);
 
-  const raw = useLiveQuery(async () => {
-    const [
-      salesInvoices,
-      purchaseOrders,
-      salesOrders,
-      purchaseInvoices,
-      trips,
-      lorryHires,
-      dispatches,
-      ewayBills,
-      payments,
-      advances,
-      manualExpenses,
-      customers,
-      suppliers,
-      transporters,
-      openingBalances,
-      adjustments,
-      categories,
-      tableCounts,
-      businessProfiles,
-      productCount,
-    ] = await Promise.all([
-      db.salesInvoices.toArray(),
-      db.purchaseOrders.toArray(),
-      db.salesOrders.toArray(),
-      db.purchaseInvoices.toArray(),
-      db.trips.toArray(),
-      db.lorryHires.toArray(),
-      db.dispatches.toArray(),
-      db.ewayBills.toArray(),
-      db.payments.toArray(),
-      db.advances.toArray(),
-      db.expenses.toArray(),
-      db.customers.toArray(),
-      db.suppliers.toArray(),
-      db.transporters.toArray(),
-      db.openingBalances.toArray(),
-      db.financialAdjustments.toArray(),
-      db.expenseCategories.toArray(),
-      getAllTableCounts(db),
-      db.businessProfiles.toArray(),
-      db.products.count(),
-    ]);
-    const categoryLabels: Record<string, string> = { ...EXPENSE_CATEGORY_LABELS };
-    for (const c of categories) categoryLabels[c.slug] = c.label;
-    return {
-      salesInvoices,
-      purchaseOrders,
-      salesOrders,
-      purchaseInvoices,
-      trips,
-      lorryHires,
-      dispatches,
-      ewayBills,
-      payments,
-      advances,
-      manualExpenses,
-      customers,
-      suppliers,
-      transporters,
-      openingBalances,
-      adjustments,
-      categoryLabels,
-      totalTables: tableCounts.length,
-      hasBusinessProfile: businessProfiles.length > 0,
-      productCount,
-    };
+  const loadDashboard = React.useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const [
+        salesInvoices,
+        purchaseOrders,
+        salesOrders,
+        purchaseInvoices,
+        trips,
+        lorryHires,
+        dispatches,
+        ewayBills,
+        payments,
+        advances,
+        manualExpenses,
+        customers,
+        suppliers,
+        transporters,
+        openingBalances,
+        adjustments,
+        categories,
+        cloudStatus,
+        businessProfiles,
+        products,
+      ] = await Promise.all([
+        listAllCloudRecords<SalesInvoice>('salesInvoices'),
+        listAllCloudRecords<PurchaseOrder>('purchaseOrders'),
+        listAllCloudRecords<SalesOrder>('salesOrders'),
+        listAllCloudRecords<PurchaseInvoice>('purchaseInvoices'),
+        listAllCloudRecords<Trip>('trips'),
+        listAllCloudRecords<LorryHireRecord>('lorryHires'),
+        listAllCloudRecords<Dispatch>('dispatches'),
+        listAllCloudRecords<EwayBillRecord>('ewayBills'),
+        listAllCloudRecords<PaymentRecord>('payments'),
+        listAllCloudRecords<AdvanceRecord>('advances'),
+        listAllCloudRecords<ExpenseRecord>('expenses'),
+        listAllCloudRecords<Customer>('customers'),
+        listAllCloudRecords<Supplier>('suppliers'),
+        listAllCloudRecords<Transporter>('transporters'),
+        listAllCloudRecords<OpeningBalanceRecord>('openingBalances'),
+        listAllCloudRecords<FinancialAdjustmentRecord>('financialAdjustments'),
+        listAllCloudRecords<ExpenseCategoryRecord>('expenseCategories'),
+        fetchCloudStatus(),
+        listAllCloudRecords<BusinessProfile>('businessProfiles'),
+        listAllCloudRecords<Product>('products'),
+      ]);
+      const categoryLabels: Record<string, string> = { ...EXPENSE_CATEGORY_LABELS };
+      for (const c of categories) categoryLabels[c.record.slug] = c.record.label;
+      setRaw({
+        salesInvoices: salesInvoices.map((r) => r.record),
+        purchaseOrders: purchaseOrders.map((r) => r.record),
+        salesOrders: salesOrders.map((r) => r.record),
+        purchaseInvoices: purchaseInvoices.map((r) => r.record),
+        trips: trips.map((r) => r.record),
+        lorryHires: lorryHires.map((r) => r.record),
+        dispatches: dispatches.map((r) => r.record),
+        ewayBills: ewayBills.map((r) => r.record),
+        payments: payments.map((r) => r.record),
+        advances: advances.map((r) => r.record),
+        manualExpenses: manualExpenses.map((r) => r.record),
+        customers: customers.map((r) => r.record),
+        suppliers: suppliers.map((r) => r.record),
+        transporters: transporters.map((r) => r.record),
+        openingBalances: openingBalances.map((r) => r.record),
+        adjustments: adjustments.map((r) => r.record),
+        categoryLabels,
+        totalTables: 38,
+        totalCloudRecords: cloudStatus.total,
+        hasBusinessProfile: businessProfiles.length > 0,
+        productCount: products.length,
+      });
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load dashboard data from Cloudflare D1.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  React.useEffect(() => {
+    void loadDashboard();
+    return subscribeCloudDataChanges(() => {
+      void loadDashboard();
+    });
+  }, [loadDashboard]);
 
   const today = getTodayISO();
   const report = React.useMemo(() => {
@@ -245,13 +305,13 @@ export function DashboardView({ settings, onNavigate }: DashboardViewProps) {
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div className="space-y-1">
           <p className="text-xs font-medium text-muted-foreground">
-            Financial Year {fyFilter === 'all' ? 'All FYs' : fyFilter} · Offline-First Workspace
+            Financial Year {fyFilter === 'all' ? 'All FYs' : fyFilter} · Shared Cloudflare D1 Workspace
           </p>
           <h1 className="font-display text-2xl font-bold tracking-tight text-navy-900 sm:text-[28px]">
             Operations &amp; Financial Dashboard
           </h1>
           <p className="max-w-2xl text-sm text-muted-foreground">
-            Computed live from IndexedDB across all 38 tables. GST input and output taxes remain
+            Computed live from Cloudflare D1 across all 38 collections. GST input and output taxes remain
             strictly separate from estimated and realized operating margin.
           </p>
         </div>
@@ -276,6 +336,21 @@ export function DashboardView({ settings, onNavigate }: DashboardViewProps) {
           </Button>
         </div>
       </div>
+
+      {loadError && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800">
+          <span><strong>Cloud read failed:</strong> {loadError}</span>
+          <Button type="button" size="sm" variant="outline" className="h-7 bg-white text-xs" onClick={() => void loadDashboard()}>
+            <RefreshCw className="h-3.5 w-3.5" /> Retry
+          </Button>
+        </div>
+      )}
+
+      {loading && !raw && (
+        <div className="rounded-md border border-border bg-card px-4 py-6 text-center text-sm text-muted-foreground">
+          Loading dashboard totals from Cloudflare D1...
+        </div>
+      )}
 
       {/* Subtle dismissible backup reminder */}
       {backupReminder.isOverdue && !backupBannerDismissed && (
@@ -506,7 +581,7 @@ export function DashboardView({ settings, onNavigate }: DashboardViewProps) {
                 <span className="font-mono text-xs">.stledger</span> backup &amp; restore.
               </span>
               <Button type="button" variant="outline" size="sm" onClick={() => onNavigate('backup')}>
-                Backup &amp; Data Health
+                Backup &amp; Cloud Health
               </Button>
             </div>
           </CardContent>
@@ -515,20 +590,20 @@ export function DashboardView({ settings, onNavigate }: DashboardViewProps) {
         <Card className="flex flex-col">
           <CardHeader>
             <div className="flex items-center gap-2 text-navy-900">
-              <Database className="h-4 w-4 text-primary" aria-hidden="true" />
-              <CardTitle>Local Data Notice</CardTitle>
+              <Cloud className="h-4 w-4 text-primary" aria-hidden="true" />
+              <CardTitle>Cloud Storage Notice</CardTitle>
             </div>
           </CardHeader>
           <CardContent className="flex flex-1 flex-col justify-between space-y-4 text-sm text-muted-foreground">
             <p>
-              All business records stay exclusively in this browser&apos;s IndexedDB storage ({raw?.totalTables ?? 38} tables).
-              Clearing browser data can erase local records.
+              All business records are stored in your shared Cloudflare D1 cloud database (
+              {raw?.totalCloudRecords ?? 0} records across {raw?.totalTables ?? 38} collections).
             </p>
             <div className="flex items-start gap-2 border-t border-border pt-3 text-xs text-foreground">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
               <span>
-                No external API calls, no mandatory login, and no cloud sync. Keep regular encrypted{' '}
-                <span className="font-mono">.stledger</span> backups outside this browser.
+                Authenticated access with revision-guarded writes across devices. Export encrypted{' '}
+                <span className="font-mono">.stledger</span> backups regularly as an independent copy.
               </span>
             </div>
           </CardContent>

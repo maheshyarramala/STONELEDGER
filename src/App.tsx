@@ -1,7 +1,14 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
-import { Toaster } from 'sonner';
-import { db, initializeDatabase, createDefaultSettings } from '@/src/db/database';
+import { Toaster, toast } from 'sonner';
+import { createDefaultSettings } from '@/src/db/database';
+import type { AppSettings } from '@/src/db/types';
+import {
+  fetchCloudStatus,
+  notifyCloudDataChanged,
+  subscribeCloudDataChanges,
+  type CloudDatabaseStatus,
+} from '@/src/lib/cloudData';
+import { loadCloudAppSettings } from '@/src/lib/cloudWorkspace';
 import { getModuleById, NAV_MODULES, type ModuleId } from '@/src/config/navigation';
 import { AppShell } from '@/src/components/layout/AppShell';
 import { DashboardView } from '@/src/features/dashboard/DashboardView';
@@ -24,6 +31,7 @@ import { BackupRestoreView } from '@/src/features/backup/BackupRestoreView';
 import { SettingsView } from '@/src/features/settings/SettingsView';
 import { ModuleBlueprintView } from '@/src/features/shared/ModuleBlueprintView';
 import { Button } from '@/src/components/ui/button';
+import type { AuthenticatedCloudUser } from '@/src/features/auth/AuthGate';
 
 const VALID_MODULE_IDS = new Set<string>(NAV_MODULES.map((m) => m.id));
 
@@ -33,31 +41,70 @@ function readModuleFromHash(): ModuleId {
   return VALID_MODULE_IDS.has(raw) ? (raw as ModuleId) : 'dashboard';
 }
 
-export default function App() {
-  const [activeModule, setActiveModule] = React.useState<ModuleId>(() => readModuleFromHash());
-  const [dbReady, setDbReady] = React.useState(false);
-  const [dbError, setDbError] = React.useState<string | null>(null);
+export interface AppProps {
+  user?: AuthenticatedCloudUser;
+  onSignOut?: () => void;
+}
 
-  const bootDatabase = React.useCallback(async () => {
-    setDbError(null);
+export default function App({ user, onSignOut }: AppProps = {}) {
+  const [activeModule, setActiveModule] = React.useState<ModuleId>(() => readModuleFromHash());
+  const [cloudReady, setCloudReady] = React.useState(false);
+  const [cloudError, setCloudError] = React.useState<string | null>(null);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const [settings, setSettings] = React.useState<AppSettings>(() => createDefaultSettings());
+  const [settingsRevision, setSettingsRevision] = React.useState(0);
+  const [cloudStatus, setCloudStatus] = React.useState<CloudDatabaseStatus | null>(null);
+
+  const loadCloudState = React.useCallback(async (showSpinner = false) => {
+    if (showSpinner) setRefreshing(true);
+    setCloudError(null);
     try {
-      await initializeDatabase(db);
-      setDbReady(true);
+      const [loadedSettings, status] = await Promise.all([
+        loadCloudAppSettings(),
+        fetchCloudStatus(),
+      ]);
+      setSettings(loadedSettings.settings);
+      setSettingsRevision(loadedSettings.revision);
+      setCloudStatus(status);
+      setCloudReady(true);
     } catch (err) {
-      const obj = typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : null;
       const msg =
         err instanceof Error
           ? err.message
-          : obj && typeof obj.message === 'string'
-            ? `${typeof obj.name === 'string' ? `${obj.name}: ` : ''}${obj.message}`
-            : 'Failed to open local IndexedDB database in this browser.';
-      setDbError(msg);
+          : 'Unable to load workspace from Cloudflare D1.';
+      if (showSpinner) {
+        toast.error(msg);
+      } else {
+        setCloudError(msg);
+      }
+    } finally {
+      if (showSpinner) setRefreshing(false);
     }
   }, []);
 
   React.useEffect(() => {
-    void bootDatabase();
-  }, [bootDatabase]);
+    void loadCloudState(false);
+  }, [loadCloudState]);
+
+  React.useEffect(() => {
+    return subscribeCloudDataChanges((tables) => {
+      if (tables.includes('settings')) {
+        void loadCloudAppSettings()
+          .then((res) => {
+            setSettings(res.settings);
+            setSettingsRevision(res.revision);
+          })
+          .catch(() => {
+            // Active views surface errors directly on user action
+          });
+      }
+      void fetchCloudStatus()
+        .then(setCloudStatus)
+        .catch(() => {
+          // ignore silent background count refresh failure
+        });
+    });
+  }, []);
 
   React.useEffect(() => {
     const onHashChange = () => {
@@ -78,45 +125,52 @@ export default function App() {
     }
   }, []);
 
-  const settings = useLiveQuery(
-    () => (dbReady ? db.settings.get('app_settings') : undefined),
-    [dbReady]
-  );
+  const handleGlobalRefresh = React.useCallback(async () => {
+    await loadCloudState(true);
+    notifyCloudDataChanged(['settings']);
+    toast.success('Synced latest records from StoneLedger Cloud.');
+  }, [loadCloudState]);
 
-  if (dbError) {
+  if (cloudError) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-6">
         <div className="max-w-md rounded-lg border border-border bg-card p-6 text-center space-y-4">
           <h1 className="font-display text-xl font-bold text-navy-900">
-            Local Database Unavailable
+            Cloud Database Unavailable
           </h1>
-          <p className="text-sm text-muted-foreground">{dbError}</p>
+          <p className="text-sm text-muted-foreground">{cloudError}</p>
           <p className="text-xs text-muted-foreground">
-            Ensure IndexedDB is enabled in your browser and private browsing restrictions are not
-            blocking storage.
+            StoneLedger uses Cloudflare D1 as its single source of truth and never falls back silently
+            to local browser storage.
           </p>
-          <Button type="button" onClick={() => void bootDatabase()}>
-            Retry Connection
-          </Button>
+          <div className="flex justify-center gap-2">
+            <Button type="button" onClick={() => void loadCloudState(false)}>
+              Retry Connection
+            </Button>
+            {onSignOut && (
+              <Button type="button" variant="outline" onClick={onSignOut}>
+                Sign Out
+              </Button>
+            )}
+          </div>
         </div>
       </div>
     );
   }
 
-  if (!dbReady) {
+  if (!cloudReady) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background p-6">
         <div className="space-y-2 text-center">
           <div className="font-display text-lg font-bold tracking-[0.04em] text-navy-900">
             STONELEDGER
           </div>
-          <p className="text-sm text-muted-foreground">Opening local IndexedDB workspace...</p>
+          <p className="text-sm text-muted-foreground">Loading shared cloud workspace...</p>
         </div>
       </div>
     );
   }
 
-  const resolvedSettings = settings ?? createDefaultSettings();
   const currentModule = getModuleById(activeModule);
 
   return (
@@ -124,43 +178,66 @@ export default function App() {
       <AppShell
         activeModule={activeModule}
         onSelectModule={handleNavigate}
-        activeFY={resolvedSettings.activeFinancialYear}
+        activeFY={settings.activeFinancialYear}
+        user={user}
+        cloudRecordCount={cloudStatus?.total}
+        refreshing={refreshing}
+        onRefresh={() => void handleGlobalRefresh()}
+        onSignOut={onSignOut}
       >
         {activeModule === 'dashboard' && (
-          <DashboardView settings={resolvedSettings} onNavigate={handleNavigate} />
+          <DashboardView settings={settings} onNavigate={handleNavigate} />
         )}
         {activeModule === 'business-profile' && (
-          <BusinessProfileView settings={resolvedSettings} />
+          <BusinessProfileView settings={settings} />
         )}
         {activeModule === 'customers' && <CustomersView />}
         {activeModule === 'suppliers' && <SuppliersView />}
         {activeModule === 'products' && <ProductsView />}
         {activeModule === 'purchase-orders' && (
-          <PurchaseOrdersView settings={resolvedSettings} />
+          <PurchaseOrdersView settings={settings} />
         )}
         {activeModule === 'sales-orders' && (
-          <SalesOrdersView settings={resolvedSettings} />
+          <SalesOrdersView settings={settings} />
         )}
         {activeModule === 'invoices' && (
-          <InvoicesView settings={resolvedSettings} onNavigate={handleNavigate} />
+          <InvoicesView settings={settings} onNavigate={handleNavigate} />
         )}
         {activeModule === 'transport' && <TransportView />}
         {activeModule === 'dispatches' && <DispatchesView onNavigate={handleNavigate} />}
         {activeModule === 'eway-bill' && <EwayBillCentreView />}
-        {activeModule === 'payments' && <PaymentsView settings={resolvedSettings} />}
-        {activeModule === 'expenses' && <ExpensesView settings={resolvedSettings} />}
+        {activeModule === 'payments' && <PaymentsView settings={settings} />}
+        {activeModule === 'expenses' && <ExpensesView settings={settings} />}
         {activeModule === 'customer-ledger' && (
-          <PartyLedgerView mode="customer" settings={resolvedSettings} />
+          <PartyLedgerView mode="customer" settings={settings} />
         )}
         {activeModule === 'supplier-ledger' && (
-          <PartyLedgerView mode="supplier" settings={resolvedSettings} />
+          <PartyLedgerView mode="supplier" settings={settings} />
         )}
-        {activeModule === 'reports' && <ReportsView settings={resolvedSettings} />}
+        {activeModule === 'reports' && <ReportsView settings={settings} />}
         {activeModule === 'documents' && (
-          <DocumentCentreView settings={resolvedSettings} onNavigate={handleNavigate} />
+          <DocumentCentreView settings={settings} onNavigate={handleNavigate} />
         )}
-        {activeModule === 'backup' && <BackupRestoreView settings={resolvedSettings} />}
-        {activeModule === 'settings' && <SettingsView settings={resolvedSettings} />}
+        {activeModule === 'backup' && (
+          <BackupRestoreView
+            settings={settings}
+            settingsRevision={settingsRevision}
+            onSettingsUpdated={(next, rev) => {
+              setSettings(next);
+              setSettingsRevision(rev);
+            }}
+          />
+        )}
+        {activeModule === 'settings' && (
+          <SettingsView
+            settings={settings}
+            settingsRevision={settingsRevision}
+            onSettingsUpdated={(next, rev) => {
+              setSettings(next);
+              setSettingsRevision(rev);
+            }}
+          />
+        )}
         {![
           'dashboard',
           'business-profile',

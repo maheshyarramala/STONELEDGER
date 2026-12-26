@@ -1,9 +1,7 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
-import { ExternalLink, Eye, FileText, FolderOpen } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
+import { ExternalLink, Eye, FileText, FolderOpen, RefreshCw } from 'lucide-react';
+import { listAllCloudRecords, subscribeCloudDataChanges } from '@/src/lib/cloudData';
 import { getDocumentStatusLabel } from '@/src/db/invoices';
 import { EWB_STATUS_LABELS } from '@/src/db/ewayBills';
 import type { ModuleId } from '@/src/config/navigation';
@@ -188,73 +186,115 @@ export function DocumentCentreView({ settings, onNavigate }: DocumentCentreViewP
   const [previewFile, setPreviewFile] = React.useState('');
   const [previewBytes, setPreviewBytes] = React.useState<Uint8Array | null>(null);
 
-  const data = useLiveQuery(async () => {
-    const [
-      biz,
-      salesInvoices,
-      purchaseInvoices,
-      purchaseOrders,
-      salesOrders,
-      lorryHires,
-      trips,
-      weighments,
-      deliveryChallans,
-      dispatches,
-      ewayBills,
-      receipts,
-      payments,
-      expenses,
-      advances,
-    ] = await Promise.all([
-      getActiveBusinessProfile(db),
-      db.salesInvoices.toArray(),
-      db.purchaseInvoices.toArray(),
-      db.purchaseOrders.toArray(),
-      db.salesOrders.toArray(),
-      db.lorryHires.toArray(),
-      db.trips.toArray(),
-      db.weighments.toArray(),
-      db.deliveryChallans.toArray(),
-      db.dispatches.toArray(),
-      db.ewayBills.toArray(),
-      db.receipts.toArray(),
-      db.payments.toArray(),
-      db.expenses.toArray(),
-      db.advances.toArray(),
-    ]);
-    return {
-      biz: biz as BusinessProfile | undefined,
-      salesInvoices,
-      purchaseInvoices,
-      purchaseOrders,
-      salesOrders,
-      lorryHires,
-      trips,
-      weighments,
-      deliveryChallans,
-      dispatches,
-      ewayBills,
-      receipts,
-      payments,
-      expenses,
-      advances,
-    };
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [data, setData] = React.useState<{
+    biz?: BusinessProfile;
+    salesInvoices: SalesInvoice[];
+    purchaseInvoices: PurchaseInvoice[];
+    purchaseOrders: PurchaseOrder[];
+    salesOrders: SalesOrder[];
+    lorryHires: LorryHireRecord[];
+    trips: Trip[];
+    weighments: Weighment[];
+    deliveryChallans: DeliveryChallan[];
+    dispatches: Dispatch[];
+    ewayBills: EwayBillRecord[];
+    receipts: ReceiptRecord[];
+    payments: PaymentRecord[];
+    expenses: ExpenseRecord[];
+    advances: AdvanceRecord[];
+    auditLogs: AuditLogEntry[];
+    documentRelations: DocumentRelation[];
+  } | null>(null);
+
+  const loadDocuments = React.useCallback(async () => {
+    setLoadError(null);
+    try {
+      const [
+        bizRows,
+        salesInvoices,
+        purchaseInvoices,
+        purchaseOrders,
+        salesOrders,
+        lorryHires,
+        trips,
+        weighments,
+        deliveryChallans,
+        dispatches,
+        ewayBills,
+        receipts,
+        payments,
+        expenses,
+        advances,
+        auditLogs,
+        documentRelations,
+      ] = await Promise.all([
+        listAllCloudRecords<BusinessProfile>('businessProfiles'),
+        listAllCloudRecords<SalesInvoice>('salesInvoices'),
+        listAllCloudRecords<PurchaseInvoice>('purchaseInvoices'),
+        listAllCloudRecords<PurchaseOrder>('purchaseOrders'),
+        listAllCloudRecords<SalesOrder>('salesOrders'),
+        listAllCloudRecords<LorryHireRecord>('lorryHires'),
+        listAllCloudRecords<Trip>('trips'),
+        listAllCloudRecords<Weighment>('weighments'),
+        listAllCloudRecords<DeliveryChallan>('deliveryChallans'),
+        listAllCloudRecords<Dispatch>('dispatches'),
+        listAllCloudRecords<EwayBillRecord>('ewayBills'),
+        listAllCloudRecords<ReceiptRecord>('receipts'),
+        listAllCloudRecords<PaymentRecord>('payments'),
+        listAllCloudRecords<ExpenseRecord>('expenses'),
+        listAllCloudRecords<AdvanceRecord>('advances'),
+        listAllCloudRecords<AuditLogEntry>('auditLogs', { order: 'desc' }),
+        listAllCloudRecords<DocumentRelation>('documentRelations'),
+      ]);
+      const profiles = bizRows.map((r) => r.record);
+      const biz =
+        profiles.find((p) => p.isActive) ??
+        [...profiles].sort((a, b) => (b.version ?? 0) - (a.version ?? 0))[0];
+      setData({
+        biz,
+        salesInvoices: salesInvoices.map((r) => r.record),
+        purchaseInvoices: purchaseInvoices.map((r) => r.record),
+        purchaseOrders: purchaseOrders.map((r) => r.record),
+        salesOrders: salesOrders.map((r) => r.record),
+        lorryHires: lorryHires.map((r) => r.record),
+        trips: trips.map((r) => r.record),
+        weighments: weighments.map((r) => r.record),
+        deliveryChallans: deliveryChallans.map((r) => r.record),
+        dispatches: dispatches.map((r) => r.record),
+        ewayBills: ewayBills.map((r) => r.record),
+        receipts: receipts.map((r) => r.record),
+        payments: payments.map((r) => r.record),
+        expenses: expenses.map((r) => r.record),
+        advances: advances.map((r) => r.record),
+        auditLogs: auditLogs.map((r) => r.record),
+        documentRelations: documentRelations.map((r) => r.record),
+      });
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : 'Unable to load documents from Cloudflare D1.');
+    }
   }, []);
 
-  const detailLogs = useLiveQuery(async (): Promise<AuditLogEntry[]> => {
-    if (!detailRow) return [];
-    const logs = await db.auditLogs.where('entityUid').equals(detailRow.uid).toArray();
-    return logs.sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''));
-  }, [detailRow?.uid]);
+  React.useEffect(() => {
+    void loadDocuments();
+    return subscribeCloudDataChanges(() => {
+      void loadDocuments();
+    });
+  }, [loadDocuments]);
 
-  const detailRelations = useLiveQuery(async (): Promise<DocumentRelation[]> => {
-    if (!detailRow) return [];
-    const [asSource, asTarget] = await Promise.all([
-      db.documentRelations.where('sourceUid').equals(detailRow.uid).toArray(),
-      db.documentRelations.where('targetUid').equals(detailRow.uid).toArray(),
-    ]);
-    return [...asSource, ...asTarget];
-  }, [detailRow?.uid]);
+  const detailLogs = React.useMemo<AuditLogEntry[]>(() => {
+    if (!detailRow || !data) return [];
+    return data.auditLogs
+      .filter((log) => log.entityUid === detailRow.uid)
+      .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''));
+  }, [detailRow, data]);
+
+  const detailRelations = React.useMemo<DocumentRelation[]>(() => {
+    if (!detailRow || !data) return [];
+    return data.documentRelations.filter(
+      (rel) => rel.sourceUid === detailRow.uid || rel.targetUid === detailRow.uid
+    );
+  }, [detailRow, data]);
 
   const rows = React.useMemo<UnifiedDocumentRow[]>(() => {
     if (!data) return [];
@@ -624,7 +664,9 @@ export function DocumentCentreView({ settings, onNavigate }: DocumentCentreViewP
       } else if (row.rawLorryHire) {
         bytes = await generateLorryHireVoucherPdf(row.rawLorryHire, data?.biz);
       } else if (row.rawTrip) {
-        const linkedWeighments = await db.weighments.where('tripUid').equals(row.rawTrip.uid).toArray();
+        const linkedWeighments = (data?.weighments ?? []).filter(
+          (w) => w.tripUid === row.rawTrip!.uid
+        );
         bytes = await generateTripSheetPdf(row.rawTrip, linkedWeighments, data?.biz);
       } else if (row.rawWeighment) {
         bytes = await generateWeighbridgeSlipPdf(row.rawWeighment, data?.biz);
@@ -648,10 +690,9 @@ export function DocumentCentreView({ settings, onNavigate }: DocumentCentreViewP
         bytes = await generateAdvanceStatementPdf([row.rawAdvance], data?.biz);
       } else if (row.rawDispatch) {
         if (row.rawDispatch.deliveryChallanUid) {
-          const dc = await db.deliveryChallans
-            .where('uid')
-            .equals(row.rawDispatch.deliveryChallanUid)
-            .first();
+          const dc = (data?.deliveryChallans ?? []).find(
+            (c) => c.uid === row.rawDispatch!.deliveryChallanUid
+          );
           if (dc) {
             bytes = await generateDeliveryChallanPdf(dc, data?.biz);
           } else {
@@ -693,7 +734,7 @@ export function DocumentCentreView({ settings, onNavigate }: DocumentCentreViewP
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="space-y-1">
           <p className="text-xs font-medium text-muted-foreground">
-            System &amp; Records · Offline A4 Archive
+            System &amp; Records · Cloud A4 Archive
           </p>
           <div className="flex items-center gap-2">
             <FolderOpen className="h-6 w-6 text-primary" aria-hidden="true" />
@@ -709,6 +750,10 @@ export function DocumentCentreView({ settings, onNavigate }: DocumentCentreViewP
         </div>
 
         <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" onClick={() => void loadDocuments()}>
+            <RefreshCw className="h-4 w-4" />
+            Refresh
+          </Button>
           <Button type="button" variant="outline" onClick={() => void openSummaryPdf('purchase')}>
             <FileText className="h-4 w-4" />
             Purchase Summary PDF
@@ -720,11 +765,20 @@ export function DocumentCentreView({ settings, onNavigate }: DocumentCentreViewP
         </div>
       </div>
 
+      {loadError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">
+          <span>{loadError}</span>
+          <Button type="button" size="sm" variant="outline" onClick={() => void loadDocuments()}>
+            Retry
+          </Button>
+        </div>
+      )}
+
       <Card>
         <CardHeader className="pb-3">
           <CardTitle>All Business Documents ({filtered.length})</CardTitle>
           <CardDescription>
-            Every PDF is generated offline from saved records and immutable snapshots.
+            Every PDF is generated from saved Cloudflare D1 records and immutable snapshots.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4">

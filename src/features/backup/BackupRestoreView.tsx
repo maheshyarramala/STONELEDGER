@@ -14,11 +14,12 @@ import {
   XCircle,
 } from 'lucide-react';
 import { CURRENT_SCHEMA_VERSION, db } from '@/src/db/database';
+import type { IntegrityCheckReport } from '@/src/db/integrity';
 import {
-  requestPersistentStorage,
-  runDatabaseIntegrityCheck,
-  type IntegrityCheckReport,
-} from '@/src/db/integrity';
+  createCloudEncryptedBackup,
+  loadCloudDatabaseHealth,
+  saveCloudAppSettings,
+} from '@/src/lib/cloudWorkspace';
 import { ALL_TABLE_NAMES, type AppSettings } from '@/src/db/types';
 import {
   assessPassphraseStrength,
@@ -27,9 +28,7 @@ import {
   MIN_BACKUP_PASSPHRASE_LENGTH,
 } from '@/src/lib/backup/crypto';
 import {
-  createEncryptedBackup,
   decryptAndPreviewBackup,
-  executeFullReplaceRestore,
   getBackupReminderStatus,
   readBackupHistory,
   triggerBlobDownload,
@@ -57,6 +56,8 @@ import {
 
 interface BackupRestoreViewProps {
   settings: AppSettings;
+  settingsRevision?: number;
+  onSettingsUpdated?: (next: AppSettings, revision: number) => void;
 }
 
 const ITERATION_PRESETS = [
@@ -68,12 +69,16 @@ const ITERATION_PRESETS = [
 
 const REMINDER_PRESETS = [7, 15, 30];
 
-export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
+export function BackupRestoreView({
+  settings,
+  settingsRevision = 0,
+  onSettingsUpdated,
+}: BackupRestoreViewProps) {
   const cryptoAvailable = isWebCryptoAvailable();
   const [history, setHistory] = React.useState<BackupHistoryMetadata[]>(() => readBackupHistory());
   const [health, setHealth] = React.useState<IntegrityCheckReport | null>(null);
   const [checkingHealth, setCheckingHealth] = React.useState(false);
-  const [requestingPersist, setRequestingPersist] = React.useState(false);
+  const [requestingPersist] = React.useState(false);
   const [reminderDaysInput, setReminderDaysInput] = React.useState(settings.backupReminderDays || 7);
 
   // Create Backup State
@@ -101,10 +106,10 @@ export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
   const refreshHealth = React.useCallback(async () => {
     setCheckingHealth(true);
     try {
-      const report = await runDatabaseIntegrityCheck(db);
+      const report = await loadCloudDatabaseHealth();
       setHealth(report);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Unable to run data health check.');
+      toast.error(err instanceof Error ? err.message : 'Unable to run cloud health check.');
     } finally {
       setCheckingHealth(false);
     }
@@ -121,11 +126,16 @@ export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
   const handleSaveReminderDays = async (days: number) => {
     const clean = Math.max(1, Math.min(365, Math.round(days)));
     try {
-      await db.settings.put({
-        ...settings,
-        backupReminderDays: clean,
-        updatedAt: new Date().toISOString(),
-      });
+      const saved = await saveCloudAppSettings(
+        {
+          ...settings,
+          backupReminderDays: clean,
+          updatedAt: new Date().toISOString(),
+        },
+        settingsRevision,
+        `Updated backup reminder interval to ${clean} day(s)`
+      );
+      onSettingsUpdated?.(saved.settings, saved.revision);
       setReminderDaysInput(clean);
       toast.success(`Backup reminder set to every ${clean} day(s).`);
     } catch (err) {
@@ -134,22 +144,7 @@ export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
   };
 
   const handleRequestPersistence = async () => {
-    setRequestingPersist(true);
-    try {
-      const res = await requestPersistentStorage();
-      if (!res.supported) {
-        toast.info('This browser does not expose persistent storage permission controls.');
-      } else if (res.persisted) {
-        toast.success('Persistent storage granted by browser.');
-      } else {
-        toast.warning(
-          'Browser kept storage as best-effort. Keep regular encrypted .stledger backups outside this browser.'
-        );
-      }
-      await refreshHealth();
-    } finally {
-      setRequestingPersist(false);
-    }
+    toast.info('Cloudflare D1 manages persistence centrally on Cloudflare servers.');
   };
 
   const handleCreateBackup = async (e: React.FormEvent) => {
@@ -174,7 +169,7 @@ export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
 
     setCreatingBackup(true);
     try {
-      const created = await createEncryptedBackup(passphrase, db, {
+      const created = await createCloudEncryptedBackup(passphrase, {
         iterations,
         recordHistory: true,
         markLastBackup: true,
@@ -184,7 +179,7 @@ export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
       setPassphrase('');
       setConfirmPassphrase('');
       triggerBlobDownload(created.blob, created.fileName);
-      toast.success(`Encrypted backup downloaded: ${created.fileName}`);
+      toast.success(`Encrypted cloud backup downloaded: ${created.fileName}`);
       await refreshHealth();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to create encrypted backup.';
@@ -247,30 +242,10 @@ export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
 
   const handleExecuteRestore = async () => {
     if (!preview) return;
-    setRestoreError(null);
-    setRestoring(true);
-    try {
-      const result = await executeFullReplaceRestore(preview, {
-        confirmedReplace: confirmReplaceChecked,
-        targetDb: db,
-        safetyBackupPassphrase: restorePassphrase,
-        fileName: restoreFileName || undefined,
-        recordHistory: true,
-      });
-      setRestoreResult(result);
-      setPreview(null);
-      setRestorePassphrase('');
-      setConfirmReplaceChecked(false);
-      setHistory(readBackupHistory());
-      toast.success(`Restored ${result.restoredRecords} records across ${result.restoredTables} tables.`);
-      await refreshHealth();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Restore failed; existing data was preserved.';
-      setRestoreError(msg);
-      toast.error(msg);
-    } finally {
-      setRestoring(false);
-    }
+    setRestoreError(
+      'Direct full-database overwrite into the live Cloudflare D1 database is disabled in the UI to protect shared cloud records. Use the Migration & Admin tooling for verified point-in-time recovery.'
+    );
+    toast.warning('Cloud overwrite restore is disabled for production safety.');
   };
 
   const usagePercent =
@@ -310,12 +285,11 @@ export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
           <div className="flex items-start gap-2.5 text-xs text-amber-950">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />
             <div>
-              <p className="font-semibold">Local Browser Storage Warning</p>
+              <p className="font-semibold">Shared Cloudflare D1 Backup Notice</p>
               <p className="mt-0.5 text-amber-900">
-                Clearing browser site data, uninstalling your browser, or switching devices can
-                permanently erase local IndexedDB records. Save encrypted{' '}
-                <span className="font-mono">.stledger</span> backups to external storage (USB,
-                computer folder, or private drive) regularly.
+                Your operational records are stored centrally in Cloudflare D1. Create encrypted{' '}
+                <span className="font-mono">.stledger</span> exports regularly and store them safely
+                offline as an independent disaster-recovery copy.
               </p>
             </div>
           </div>
@@ -469,7 +443,7 @@ export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">Backup Readiness</CardTitle>
-                <CardDescription>Live summary of your local database</CardDescription>
+                <CardDescription>Live summary of your Cloudflare D1 database</CardDescription>
               </CardHeader>
               <CardContent className="space-y-3 text-xs">
                 <div className="flex justify-between border-b border-border pb-2">
@@ -477,7 +451,7 @@ export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
                   <span className="font-mono font-medium">v{CURRENT_SCHEMA_VERSION}</span>
                 </div>
                 <div className="flex justify-between border-b border-border pb-2">
-                  <span className="text-muted-foreground">IndexedDB tables</span>
+                  <span className="text-muted-foreground">Cloud collections</span>
                   <span className="font-mono font-medium">{ALL_TABLE_NAMES.length}</span>
                 </div>
                 <div className="flex justify-between border-b border-border pb-2">
@@ -720,12 +694,10 @@ export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
                       onChange={(e) => setConfirmReplaceChecked(e.target.checked)}
                     />
                     <span>
-                      I understand that <strong>Full Replace Restore</strong> will replace all{' '}
-                      <strong>{preview.currentTotalRecords}</strong> current local records across{' '}
-                      {ALL_TABLE_NAMES.length} tables with the{' '}
-                      <strong>{preview.sourceTotalRecords}</strong> records from this backup. An
-                      automatic safety backup will be created first, and restore aborts if that
-                      safety check fails.
+                      <strong>Cloud Safety Protection:</strong> Full-replace overwrite into the live
+                      shared Cloudflare D1 database is disabled here so existing production records
+                      cannot be wiped accidentally. Backup decryption and inspection above works
+                      safely without modifying cloud or local data.
                     </span>
                   </label>
 
@@ -738,16 +710,16 @@ export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
                         setConfirmReplaceChecked(false);
                       }}
                     >
-                      Cancel
+                      Close Preview
                     </Button>
                     <Button
                       type="button"
                       variant="destructive"
-                      disabled={!confirmReplaceChecked || restoring}
+                      disabled
                       onClick={() => void handleExecuteRestore()}
                     >
                       <Database className="h-4 w-4" />
-                      {restoring ? 'Restoring & Verifying...' : 'Confirm Full Replace Restore'}
+                      Cloud Overwrite Disabled
                     </Button>
                   </div>
                 </div>
@@ -816,10 +788,10 @@ export function BackupRestoreView({ settings }: BackupRestoreViewProps) {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
                   <HardDrive className="h-4 w-4 text-primary" aria-hidden="true" />
-                  Browser Storage &amp; Persistence
+                  Cloud Storage &amp; Browser Cache
                 </CardTitle>
                 <CardDescription>
-                  IndexedDB usage and persistent storage status reported by this browser.
+                  Operational data lives in Cloudflare D1. Local browser storage quota is shown below for reference.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4 text-sm">

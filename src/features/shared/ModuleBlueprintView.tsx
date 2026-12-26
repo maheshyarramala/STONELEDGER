@@ -1,6 +1,7 @@
-import { useLiveQuery } from 'dexie-react-hooks';
-import { ArrowLeft, Database, Layers } from 'lucide-react';
-import { CURRENT_SCHEMA_VERSION, db } from '@/src/db/database';
+import React from 'react';
+import { ArrowLeft, Cloud, Layers } from 'lucide-react';
+import { CURRENT_SCHEMA_VERSION } from '@/src/db/database';
+import { fetchCloudStatus } from '@/src/lib/cloudData';
 import type { ModuleId, NavModuleItem } from '@/src/config/navigation';
 import { Button } from '@/src/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/src/components/ui/card';
@@ -12,15 +13,28 @@ interface ModuleBlueprintViewProps {
 
 export function ModuleBlueprintView({ module, onNavigate }: ModuleBlueprintViewProps) {
   const Icon = module.icon;
+  const [tableStats, setTableStats] = React.useState<Array<{ tableName: string; count: number }>>([]);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
 
-  const tableStats = useLiveQuery(async () => {
-    const entries = await Promise.all(
-      module.tables.map(async (tableName) => ({
-        tableName,
-        count: await db.table(tableName).count(),
-      }))
-    );
-    return entries;
+  React.useEffect(() => {
+    let active = true;
+    fetchCloudStatus()
+      .then((status) => {
+        if (!active) return;
+        setTableStats(
+          module.tables.map((tableName) => ({
+            tableName,
+            count: Number(status.tables[tableName] ?? 0),
+          }))
+        );
+      })
+      .catch((err) => {
+        if (!active) return;
+        setLoadError(err instanceof Error ? err.message : 'Unable to load cloud collection counts.');
+      });
+    return () => {
+      active = false;
+    };
   }, [module.tables]);
 
   return (
@@ -28,7 +42,7 @@ export function ModuleBlueprintView({ module, onNavigate }: ModuleBlueprintViewP
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div className="space-y-1">
           <p className="text-xs font-medium text-muted-foreground">
-            {module.groupLabel} · Scheduled for Bundle {module.bundle}
+            {module.groupLabel} · Schema v{CURRENT_SCHEMA_VERSION}
           </p>
           <div className="flex items-center gap-2.5">
             <Icon className="h-6 w-6 text-primary shrink-0" aria-hidden="true" />
@@ -50,11 +64,10 @@ export function ModuleBlueprintView({ module, onNavigate }: ModuleBlueprintViewP
           <CardHeader>
             <div className="flex items-center gap-2">
               <Layers className="h-4 w-4 text-primary" aria-hidden="true" />
-              <CardTitle>Scope Included in Bundle {module.bundle}</CardTitle>
+              <CardTitle>Module Overview</CardTitle>
             </div>
             <CardDescription>
-              This module follows the sequential 7-bundle rollout. Its interactive forms and
-              workflows will be delivered next without disrupting existing local data.
+              Cloudflare D1 collections backing this module.
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -77,15 +90,16 @@ export function ModuleBlueprintView({ module, onNavigate }: ModuleBlueprintViewP
         <Card>
           <CardHeader>
             <div className="flex items-center gap-2">
-              <Database className="h-4 w-4 text-primary" aria-hidden="true" />
-              <CardTitle>Database Tables Ready</CardTitle>
+              <Cloud className="h-4 w-4 text-primary" aria-hidden="true" />
+              <CardTitle>Cloud Collections</CardTitle>
             </div>
             <CardDescription>
-              IndexedDB schema v{CURRENT_SCHEMA_VERSION} tables for this module are already provisioned locally.
+              Live row counts from Cloudflare D1.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-2.5">
-            {(tableStats ?? []).map((stat) => (
+            {loadError && <p className="text-xs text-rose-700">{loadError}</p>}
+            {tableStats.map((stat) => (
               <div
                 key={stat.tableName}
                 className="flex items-center justify-between border-b border-border pb-2 text-xs last:border-b-0 last:pb-0"

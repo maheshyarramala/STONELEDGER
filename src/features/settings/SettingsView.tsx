@@ -1,22 +1,27 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { toast } from 'sonner';
 import { CheckCircle2, AlertTriangle, Download, RefreshCw, Save, Smartphone } from 'lucide-react';
-import { CURRENT_SCHEMA_VERSION, db, DOCUMENT_TYPE_LABELS } from '@/src/db/database';
+import { CURRENT_SCHEMA_VERSION, DOCUMENT_TYPE_LABELS } from '@/src/db/database';
 import { ALL_TABLE_NAMES } from '@/src/db/types';
-import { recordAuditEvent } from '@/src/db/audit';
+import type { IntegrityCheckReport } from '@/src/db/integrity';
+import { listAllCloudRecords, listCloudRecords, subscribeCloudDataChanges } from '@/src/lib/cloudData';
 import {
-  requestPersistentStorage,
-  runDatabaseIntegrityCheck,
-  type IntegrityCheckReport,
-} from '@/src/db/integrity';
-import { updateDocumentSequenceFormat } from '@/src/db/sequences';
+  loadCloudDatabaseHealth,
+  saveCloudAppSettings,
+  updateCloudDocumentSequenceFormat,
+} from '@/src/lib/cloudWorkspace';
 import { usePWAInstall } from '@/src/hooks/usePWA';
-import type { AppSettings, DocumentSequenceType, TransactionModel } from '@/src/db/types';
-import { formatBytes, formatDateTimeIN, formatDocumentNumber } from '@/src/lib/format';
+import type {
+  AppSettings,
+  AuditLogEntry,
+  DocumentSequence,
+  DocumentSequenceType,
+  TransactionModel,
+} from '@/src/db/types';
+import { formatDateTimeIN, formatDocumentNumber } from '@/src/lib/format';
 import { Button } from '@/src/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/src/components/ui/card';
 import { Input } from '@/src/components/ui/input';
@@ -48,14 +53,20 @@ type SettingsFormValues = z.infer<typeof settingsSchema>;
 
 interface SettingsViewProps {
   settings: AppSettings;
+  settingsRevision: number;
+  onSettingsUpdated?: (next: AppSettings, revision: number) => void;
 }
 
 const FY_OPTIONS = ['2024-25', '2025-26', '2026-27', '2027-28', '2028-29'];
 
-export function SettingsView({ settings }: SettingsViewProps) {
+export function SettingsView({ settings, settingsRevision, onSettingsUpdated }: SettingsViewProps) {
   const { canInstall, isInstalled, promptInstall } = usePWAInstall();
   const [integrityReport, setIntegrityReport] = React.useState<IntegrityCheckReport | null>(null);
   const [checkingIntegrity, setCheckingIntegrity] = React.useState(false);
+  const [sequences, setSequences] = React.useState<DocumentSequence[]>();
+  const [auditLogs, setAuditLogs] = React.useState<AuditLogEntry[]>();
+  const [savingSettings, setSavingSettings] = React.useState(false);
+  const [savingSeq, setSavingSeq] = React.useState(false);
 
   // Numbering edit state
   const [editingSeqType, setEditingSeqType] = React.useState<DocumentSequenceType>('sales_invoice');
@@ -87,19 +98,35 @@ export function SettingsView({ settings }: SettingsViewProps) {
     });
   }, [settings, form]);
 
-  const sequences = useLiveQuery(
-    () =>
-      db.documentSequences
-        .where('financialYear')
-        .equals(settings.activeFinancialYear)
-        .toArray(),
-    [settings.activeFinancialYear]
-  );
+  const loadSequencesAndLogs = React.useCallback(async () => {
+    try {
+      const [allSeqs, logPage] = await Promise.all([
+        listAllCloudRecords<DocumentSequence>('documentSequences'),
+        listCloudRecords<AuditLogEntry>('auditLogs', { limit: 50, offset: 0, order: 'desc' }),
+      ]);
+      setSequences(
+        allSeqs
+          .map((r) => r.record)
+          .filter((s) => s.financialYear === settings.activeFinancialYear)
+      );
+      setAuditLogs(
+        logPage.records
+          .map((r) => r.record)
+          .sort((a, b) => (b.timestamp ?? '').localeCompare(a.timestamp ?? ''))
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to load settings metadata from cloud.');
+    }
+  }, [settings.activeFinancialYear]);
 
-  const auditLogs = useLiveQuery(
-    () => db.auditLogs.orderBy('timestamp').reverse().limit(50).toArray(),
-    []
-  );
+  React.useEffect(() => {
+    void loadSequencesAndLogs();
+    return subscribeCloudDataChanges((tables) => {
+      if (tables.includes('documentSequences') || tables.includes('auditLogs')) {
+        void loadSequencesAndLogs();
+      }
+    });
+  }, [loadSequencesAndLogs]);
 
   React.useEffect(() => {
     const selected = sequences?.find((s) => s.documentType === editingSeqType);
@@ -114,10 +141,10 @@ export function SettingsView({ settings }: SettingsViewProps) {
   const runIntegrity = React.useCallback(async () => {
     setCheckingIntegrity(true);
     try {
-      const report = await runDatabaseIntegrityCheck(db);
+      const report = await loadCloudDatabaseHealth();
       setIntegrityReport(report);
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Unable to run integrity check.');
+      toast.error(error instanceof Error ? error.message : 'Unable to run cloud health check.');
     } finally {
       setCheckingIntegrity(false);
     }
@@ -128,6 +155,8 @@ export function SettingsView({ settings }: SettingsViewProps) {
   }, [runIntegrity]);
 
   const onSaveSettings = async (values: SettingsFormValues) => {
+    if (savingSettings) return;
+    setSavingSettings(true);
     try {
       const updated: AppSettings = {
         ...settings,
@@ -140,42 +169,42 @@ export function SettingsView({ settings }: SettingsViewProps) {
         updatedAt: new Date().toISOString(),
       };
 
-      await db.settings.put(updated);
-      await recordAuditEvent({
-        entityType: 'settings',
-        entityUid: 'app_settings',
-        action: 'update',
-        summary: `Updated workspace settings (FY ${values.activeFinancialYear}, Unit ${values.defaultQuantityUnit})`,
-      });
-      toast.success('Settings saved to local database.');
+      const saved = await saveCloudAppSettings(
+        updated,
+        settingsRevision,
+        `Updated workspace settings (FY ${values.activeFinancialYear}, Unit ${values.defaultQuantityUnit})`
+      );
+      onSettingsUpdated?.(saved.settings, saved.revision);
+      toast.success('Settings saved to Cloudflare D1.');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to save settings.');
+    } finally {
+      setSavingSettings(false);
     }
   };
 
   const onSaveSequenceFormat = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (savingSeq) return;
     const cleanedPrefix = seqPrefix.trim().toUpperCase();
     if (!cleanedPrefix) {
       toast.error('Prefix cannot be empty.');
       return;
     }
+    setSavingSeq(true);
     try {
-      await updateDocumentSequenceFormat(editingSeqType, settings.activeFinancialYear, {
+      await updateCloudDocumentSequenceFormat(editingSeqType, settings.activeFinancialYear, {
         prefix: cleanedPrefix,
         padding: seqPadding,
         separator: seqSeparator,
         includeFY: seqIncludeFY,
       });
-      await recordAuditEvent({
-        entityType: 'documentSequence',
-        entityUid: `${editingSeqType}::${settings.activeFinancialYear}`,
-        action: 'update',
-        summary: `Updated numbering format for ${DOCUMENT_TYPE_LABELS[editingSeqType]} to prefix "${cleanedPrefix}"`,
-      });
-      toast.success(`Updated ${DOCUMENT_TYPE_LABELS[editingSeqType]} numbering format.`);
+      toast.success(`Updated ${DOCUMENT_TYPE_LABELS[editingSeqType]} numbering format in cloud.`);
+      await loadSequencesAndLogs();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Failed to update sequence format.');
+    } finally {
+      setSavingSeq(false);
     }
   };
 
@@ -183,11 +212,11 @@ export function SettingsView({ settings }: SettingsViewProps) {
     <div className="space-y-6">
       <div className="space-y-1">
         <h1 className="font-display text-2xl font-bold tracking-tight text-navy-900">
-          Settings &amp; Local Database
+          Settings &amp; Cloud Database
         </h1>
         <p className="text-sm text-muted-foreground">
-          Manage financial year defaults, document numbering series, IndexedDB health checks, and
-          local audit history.
+          Manage financial year defaults, document numbering series, Cloudflare D1 health checks,
+          and cloud audit history.
         </p>
       </div>
 
@@ -196,7 +225,7 @@ export function SettingsView({ settings }: SettingsViewProps) {
           <TabsTrigger value="preferences">Workspace Defaults</TabsTrigger>
           <TabsTrigger value="numbering">Document Numbering</TabsTrigger>
           <TabsTrigger value="database">
-            Database Health ({ALL_TABLE_NAMES.length} Tables)
+            Cloud Health ({ALL_TABLE_NAMES.length} Collections)
           </TabsTrigger>
           <TabsTrigger value="audit">Audit Log</TabsTrigger>
           <TabsTrigger value="install">Install App &amp; About</TabsTrigger>
@@ -207,7 +236,7 @@ export function SettingsView({ settings }: SettingsViewProps) {
             <CardHeader>
               <CardTitle>General ERP Preferences</CardTitle>
               <CardDescription>
-                Saved automatically in IndexedDB and reused across all upcoming modules.
+                Saved in Cloudflare D1 and shared across every authenticated device.
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -297,9 +326,9 @@ export function SettingsView({ settings }: SettingsViewProps) {
                   <span className="text-xs text-muted-foreground">
                     Last updated: {formatDateTimeIN(settings.updatedAt)}
                   </span>
-                  <Button type="submit" disabled={form.formState.isSubmitting}>
+                  <Button type="submit" disabled={form.formState.isSubmitting || savingSettings}>
                     <Save className="h-4 w-4" />
-                    Save Settings
+                    {savingSettings ? 'Saving…' : 'Save Settings'}
                   </Button>
                 </div>
               </form>
@@ -398,7 +427,9 @@ export function SettingsView({ settings }: SettingsViewProps) {
                         })}
                       </div>
                     </div>
-                    <Button type="submit">Save Format</Button>
+                    <Button type="submit" disabled={savingSeq}>
+                      {savingSeq ? 'Saving…' : 'Save Format'}
+                    </Button>
                   </div>
                 </div>
               </form>
@@ -456,10 +487,10 @@ export function SettingsView({ settings }: SettingsViewProps) {
           <Card>
             <CardHeader className="gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <CardTitle>IndexedDB Storage &amp; Integrity Check</CardTitle>
+                <CardTitle>Cloudflare D1 Storage &amp; Health Check</CardTitle>
                 <CardDescription>
-                  Database: <span className="font-mono text-xs">stoneledger_erp_db</span> (Schema
-                  v{CURRENT_SCHEMA_VERSION} · {ALL_TABLE_NAMES.length} tables)
+                  Database: <span className="font-mono text-xs">stoneledger-db</span> (Schema
+                  v{CURRENT_SCHEMA_VERSION} · {ALL_TABLE_NAMES.length} collections)
                 </CardDescription>
               </div>
               <Button
@@ -495,44 +526,8 @@ export function SettingsView({ settings }: SettingsViewProps) {
                   </div>
                   <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground font-mono tabular-nums">
                     <span>Records: {integrityReport.totalRecords}</span>
-                    {integrityReport.storageUsageBytes !== null && (
-                      <span>
-                        Browser Usage: {formatBytes(integrityReport.storageUsageBytes)}
-                      </span>
-                    )}
-                    {integrityReport.storagePersisted !== null && (
-                      <span>
-                        Storage: {integrityReport.storagePersisted ? 'Persistent' : 'Best-effort'}
-                      </span>
-                    )}
                     <span>Checked: {formatDateTimeIN(integrityReport.checkedAt)}</span>
                   </div>
-                </div>
-              )}
-
-              {integrityReport && integrityReport.storagePersisted === false && (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700">
-                  <span>
-                    Browser storage is currently best-effort. Request persistent storage to reduce
-                    automatic eviction risk.
-                  </span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
-                    onClick={async () => {
-                      const res = await requestPersistentStorage();
-                      toast.info(
-                        res.persisted
-                          ? 'Persistent storage granted.'
-                          : 'Browser kept storage as best-effort. Keep regular .stledger backups.'
-                      );
-                      void runIntegrity();
-                    }}
-                  >
-                    Request Persistence
-                  </Button>
                 </div>
               )}
 
@@ -548,7 +543,7 @@ export function SettingsView({ settings }: SettingsViewProps) {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="pl-4">IndexedDB Table</TableHead>
+                      <TableHead className="pl-4">Cloud Collection</TableHead>
                       <TableHead className="pr-4 text-right">Records</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -573,10 +568,10 @@ export function SettingsView({ settings }: SettingsViewProps) {
         <TabsContent value="audit">
           <Card>
             <CardHeader>
-              <CardTitle>Local Audit Trail</CardTitle>
+              <CardTitle>Cloud Audit Trail</CardTitle>
               <CardDescription>
                 Append-only log of document creation, numbering changes, exports, and settings
-                updates.
+                updates recorded in Cloudflare D1.
               </CardDescription>
             </CardHeader>
             <CardContent className="px-0 pb-0">
@@ -703,8 +698,8 @@ export function SettingsView({ settings }: SettingsViewProps) {
                   <span className="text-foreground font-medium">Modules:</span> 19 of 19 Ready
                 </div>
                 <div>
-                  <span className="text-foreground font-medium">Storage:</span> Local IndexedDB
-                  (no cloud sync or mandatory login)
+                  <span className="text-foreground font-medium">Storage:</span> Shared Cloudflare D1
+                  cloud database (authenticated access)
                 </div>
                 <div>
                   <span className="text-foreground font-medium">Developer Contact:</span>{' '}
@@ -712,13 +707,12 @@ export function SettingsView({ settings }: SettingsViewProps) {
                 </div>
               </div>
               <p>
-                <strong>Offline Scope &amp; Limitations:</strong> All master records, orders, GST
-                calculations, invoices, credit/debit notes, lorry trips, weighbridge entries,
-                delivery challans, payments, expenses, ledgers, reports, A4 PDF downloads, and
-                encrypted <span className="font-mono">.stledger</span> backups work completely
-                offline after installation. Submitting E-Way Bill JSON and downloading official
-                government E-Way Bill responses must still be performed on the official government
-                portal when online.
+                <strong>Cloud Scope:</strong> All master records, orders, GST calculations, invoices,
+                credit/debit notes, lorry trips, weighbridge entries, delivery challans, payments,
+                expenses, ledgers, reports, and audit logs are persisted centrally in Cloudflare D1
+                so every authenticated device sees the same live data. Export encrypted{' '}
+                <span className="font-mono">.stledger</span> backups regularly as an independent
+                copy.
               </p>
             </CardContent>
           </Card>
