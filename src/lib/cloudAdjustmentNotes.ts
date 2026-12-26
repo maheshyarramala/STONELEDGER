@@ -92,7 +92,7 @@ export async function finalizeCloudAdjustmentNote(current:CloudAdjustmentNote):P
  const debitTotal=roundCurrency(totals.debitTotal+(type==="debit_note"?old.totalAmount:0));
  const adjustedTotal=roundCurrency(Math.max(0,original.totalAmount+debitTotal-creditTotal));
  const received=roundCurrency(original.receivedAmount??0),balanceDue=roundCurrency(Math.max(0,adjustedTotal-received));
- const originalUpdated:SalesInvoice={...original,balanceDue,status:balanceDue<=.01&&adjustedTotal>0?"paid":received>.01?"partially_paid":"finalized",updatedAt:now};
+ const originalUpdated:SalesInvoice={...original,balanceDue,status:balanceDue<=.01&&(adjustedTotal>0||received>.01)?"paid":received>.01?"partially_paid":"finalized",updatedAt:now};
  const finalized:SalesInvoice={...old,invoiceNumber:alloc.number,financialYear:fy,updatedAt:now,finalizedAt:now,isImmutable:true,status:"finalized"};
  const snap:DocumentSnapshotRecord={uid:uid("snap"),documentType:type,documentUid:finalized.uid,documentNumber:finalized.invoiceNumber,financialYear:fy,snapshotVersion:1,businessSnapshot:finalized.businessSnapshot,partySnapshot:clone(finalized.billToSnapshot),shipToSnapshot:clone(finalized.shipToSnapshot),documentPayloadJson:JSON.stringify(finalized),sealedAt:now};finalized.businessSnapshotId=snap.uid;
  const hist=history(type,fy,finalized.invoiceNumber,alloc.value,finalized.uid,"finalized","Finalized against original invoice "+original.invoiceNumber+"; original remains unchanged.");
@@ -114,7 +114,7 @@ export async function cancelCloudAdjustmentNote(current:CloudAdjustmentNote,reas
    const totals=await getCloudOriginalInvoiceAdjustedTotals(originalRow.uid,old.uid);
    const adjustedTotal=roundCurrency(Math.max(0,originalRow.record.totalAmount+totals.debitTotal-totals.creditTotal));
    const received=roundCurrency(originalRow.record.receivedAmount??0),balanceDue=roundCurrency(Math.max(0,adjustedTotal-received));
-   const originalUpdated:SalesInvoice={...originalRow.record,balanceDue,status:balanceDue<=.01&&adjustedTotal>0?"paid":received>.01?"partially_paid":"finalized",updatedAt:now};
+   const originalUpdated:SalesInvoice={...originalRow.record,balanceDue,status:balanceDue<=.01&&(adjustedTotal>0||received>.01)?"paid":received>.01?"partially_paid":"finalized",updatedAt:now};
    ops.push({action:"update",table:"salesInvoices",uid:originalRow.uid,record:{...originalUpdated},expectedRevision:originalRow.revision});
   }
  }
