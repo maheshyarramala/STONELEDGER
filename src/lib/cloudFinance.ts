@@ -285,9 +285,9 @@ export async function saveCloudOpeningBalance(input:SaveCloudOpeningBalanceInput
  if(!input.accountLabel.trim())throw new Error("Account label is required.");
  const baseKey=input.financialYear+"::"+input.accountType+"::"+(input.partyUid||input.accountLabel.trim().toLowerCase());
  const rows=await listAllCloudRecords<OpeningBalanceRecord>("openingBalances");
- const existing=rows.find(x=>x.record.uniqueKey===baseKey&&x.record.status==="active");
+ const existing=rows.find(x=>(x.record.uniqueKey===baseKey||x.record.uniqueKey.startsWith(baseKey+"::"))&&x.record.status==="active");
  if(existing)throw new Error("An active opening balance already exists for "+existing.record.accountLabel+" in FY "+input.financialYear+". Reverse it first before entering a replacement.");
- const now=new Date().toISOString(),record:OpeningBalanceRecord={uid:uid("ob"),createdAt:now,updatedAt:now,uniqueKey:rows.some(x=>x.record.uniqueKey===baseKey)?baseKey+"::"+uid("rev"):baseKey,financialYear:input.financialYear,accountType:input.accountType,partyUid:input.partyUid,accountLabel:input.accountLabel.trim(),effectiveDate:input.effectiveDate,amount,balanceType:input.balanceType,sourceDescription:input.sourceDescription.trim(),confirmedByUser:true,status:"active",notes:(input.notes??"").trim()};
+ const now=new Date().toISOString(),record:OpeningBalanceRecord={uid:uid("ob"),createdAt:now,updatedAt:now,uniqueKey:baseKey,financialYear:input.financialYear,accountType:input.accountType,partyUid:input.partyUid,accountLabel:input.accountLabel.trim(),effectiveDate:input.effectiveDate,amount,balanceType:input.balanceType,sourceDescription:input.sourceDescription.trim(),confirmedByUser:true,status:"active",notes:(input.notes??"").trim()};
  const al=audit(record.uid,"openingBalance","create","Recorded opening balance for "+record.accountLabel+" ("+record.financialYear+"): ₹"+amount.toFixed(2)+" "+record.balanceType.toUpperCase()+".");
  await applyCloudBatch([
   {action:"create",table:"openingBalances",uid:record.uid,expectedRevision:0,record:record as any},
