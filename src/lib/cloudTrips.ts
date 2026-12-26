@@ -3,11 +3,12 @@
  * together; revisions prevent stale cross-device updates.
  */
 import type {
-  AuditLogEntry, DocumentRelation, DocumentSequence, DocumentSequenceHistoryEntry, Dispatch, Weighment, LorryHireRecord, EwayBillRecord, OrderFulfillment,
+  AuditLogEntry, DocumentRelation, DocumentSequence, DocumentSequenceHistoryEntry, Dispatch, Weighment, LorryHireRecord, EwayBillRecord, OrderFulfillment, OrderFulfillmentLineAllocation,
   Driver, PurchaseOrder, SalesOrder, Transporter, Trip, TripStatus, Vehicle,
 } from "../db/types";
 import { applyCloudBatch, listAllCloudRecords, type CloudBatchOperation, type CloudRecord } from "./cloudData";
 import { formatDocumentNumber, getFinancialYear, roundCurrency, roundWeight } from "./format";
+import { normalizeToMT, validateAllocationAgainstRemaining } from "./quantity";
 import { canTransitionTripStatus } from "./transport";
 
 export type CloudTrip = CloudRecord<Trip>;
@@ -185,4 +186,186 @@ export async function deleteCloudTrip(current: CloudTrip): Promise<void> {
     ...related.map(row => ({action:"delete" as const,table:"documentRelations" as const,uid:row.uid,expectedRevision:row.revision})),
   ];
   await applyCloudBatch(operations);
+}
+
+
+export interface RecordCloudTripDeliveryInput {
+  eventDate: string;
+  deliveredQuantity: number;
+  shortQuantity?: number;
+  excessQuantity?: number;
+  overrideAuthorized?: boolean;
+  overrideReason?: string;
+  notes?: string;
+}
+
+/**
+ * Records a trip delivery and all linked order fulfilments in one D1 batch.
+ * The trip, PO/SO balances, fulfilment events and audit rows either all commit
+ * or all roll back. Each order receives a distinct idempotency key.
+ */
+export async function recordCloudTripDelivery(
+  current: CloudTrip,
+  input: RecordCloudTripDeliveryInput,
+): Promise<Trip> {
+  const trip = current.record;
+  if (trip.status === "cancelled") throw new Error("Cannot record delivery for a cancelled trip.");
+  if (!input.eventDate) throw new Error("Enter the delivery date.");
+  const delivered = roundWeight(input.deliveredQuantity);
+  const short = roundWeight(input.shortQuantity ?? 0);
+  const excess = roundWeight(input.excessQuantity ?? 0);
+  if (![delivered, short, excess].every((value) => Number.isFinite(value) && value >= 0) || delivered + short <= 0) {
+    throw new Error("Enter a valid delivered quantity or short quantity greater than zero.");
+  }
+  if (input.overrideAuthorized && (!input.overrideReason || input.overrideReason.trim().length < 5)) {
+    throw new Error("An override reason of at least 5 characters is required.");
+  }
+
+  const [purchaseOrders, salesOrders, existingFulfilments] = await Promise.all([
+    listAllCloudRecords<PurchaseOrder>("purchaseOrders"),
+    listAllCloudRecords<SalesOrder>("salesOrders"),
+    listAllCloudRecords<OrderFulfillment>("orderFulfillments"),
+  ]);
+  const operations: CloudBatchOperation[] = [];
+  const now = new Date().toISOString();
+  const baseKey = trip.idempotencyKey || ("trip_delivery_" + trip.uid);
+  const linked: Array<{ type: "purchase" | "sales"; uid: string }> = [];
+  if (trip.salesOrderUid) linked.push({ type: "sales", uid: trip.salesOrderUid });
+  if (trip.purchaseOrderUid) linked.push({ type: "purchase", uid: trip.purchaseOrderUid });
+
+  const makeOrderFulfilment = <T extends PurchaseOrder | SalesOrder>(
+    row: CloudRecord<T>,
+    type: "purchase" | "sales",
+  ): void => {
+    const order = row.record;
+    if (order.status === "cancelled") throw new Error("Linked " + type + " order " + order.orderNumber + " is cancelled.");
+    if (!order.items.length) throw new Error("Linked order " + order.orderNumber + " has no item lines.");
+    const idempotencyKey = baseKey + "::" + (type === "sales" ? "so" : "po");
+    if (existingFulfilments.some((item) => item.record.idempotencyKey === idempotencyKey)) {
+      throw new Error("This trip delivery has already been synchronized to " + order.orderNumber + ".");
+    }
+
+    let quantityLeft = delivered;
+    let shortLeft = short;
+    const updatedItems = order.items.map((item) => ({ ...item }));
+    const allocations: OrderFulfillmentLineAllocation[] = [];
+    let overrideUsed = false;
+    for (const line of updatedItems) {
+      if (quantityLeft <= 0.0005 && shortLeft <= 0.0005) break;
+      const remaining = Math.max(0, roundWeight(line.quantity -
+        ((line.dispatchedQuantity ?? 0) + (line.shortQuantity ?? 0) + (line.cancelledQuantity ?? 0))));
+      if (remaining <= 0.0005) continue;
+      const quantity = Math.min(quantityLeft, remaining);
+      const shortQuantity = Math.min(shortLeft, Math.max(0, remaining - quantity));
+      if (quantity + shortQuantity <= 0.0005) continue;
+      const check = validateAllocationAgainstRemaining({
+        remaining, requestedFulfilled: quantity, requestedShort: shortQuantity,
+        overrideAuthorized: input.overrideAuthorized, overrideReason: input.overrideReason,
+      });
+      if (!check.ok) throw new Error(line.productName + ": " + (check.error ?? "Invalid quantity."));
+      overrideUsed ||= check.wouldOverAllocate;
+      line.dispatchedQuantity = roundWeight((line.dispatchedQuantity ?? 0) + quantity);
+      line.shortQuantity = roundWeight((line.shortQuantity ?? 0) + shortQuantity);
+      allocations.push({
+        lineItemId: line.id, productUid: line.productUid, productName: line.productName,
+        unit: line.unit, quantity, shortQuantity, cancelledQuantity: 0,
+      });
+      quantityLeft = roundWeight(quantityLeft - quantity);
+      shortLeft = roundWeight(shortLeft - shortQuantity);
+    }
+    if (quantityLeft > 0.0005 || shortLeft > 0.0005) {
+      if (!input.overrideAuthorized) throw new Error("Trip delivery exceeds the remaining quantity of linked order " + order.orderNumber + ".");
+      const line = updatedItems[0];
+      const check = validateAllocationAgainstRemaining({
+        remaining: 0, requestedFulfilled: quantityLeft, requestedShort: shortLeft,
+        overrideAuthorized: true, overrideReason: input.overrideReason,
+      });
+      if (!check.ok) throw new Error(check.error ?? "Over-delivery override is invalid.");
+      line.dispatchedQuantity = roundWeight((line.dispatchedQuantity ?? 0) + quantityLeft);
+      line.shortQuantity = roundWeight((line.shortQuantity ?? 0) + shortLeft);
+      allocations.push({
+        lineItemId: line.id, productUid: line.productUid, productName: line.productName,
+        unit: line.unit, quantity: quantityLeft, shortQuantity: shortLeft, cancelledQuantity: 0,
+      });
+      overrideUsed = true;
+      quantityLeft = 0;
+      shortLeft = 0;
+    }
+
+    const totalFulfilled = roundWeight(updatedItems.reduce((sum, item) => sum + (item.dispatchedQuantity ?? 0), 0));
+    const totalShort = roundWeight(updatedItems.reduce((sum, item) => sum + (item.shortQuantity ?? 0), 0));
+    const totalCancelled = roundWeight(updatedItems.reduce((sum, item) => sum + (item.cancelledQuantity ?? 0), 0));
+    const remainingQuantity = Math.max(0, roundWeight(order.totalQuantity - totalFulfilled - totalShort - totalCancelled));
+    const updatedOrder = {
+      ...order, updatedAt: now, items: updatedItems,
+      ...(type === "purchase" ? { receivedQuantity: totalFulfilled } : { dispatchedQuantity: totalFulfilled }),
+      shortQuantity: totalShort, cancelledQuantity: totalCancelled, remainingQuantity,
+      status: (remainingQuantity <= 0.0005 ? "fulfilled" : "partially_fulfilled") as T["status"],
+    };
+    const primaryUnit = allocations[0]?.unit ?? "MT";
+    const normalized = allocations.map((allocation) => {
+      const line = updatedItems.find((item) => item.id === allocation.lineItemId);
+      return normalizeToMT(allocation.quantity, allocation.unit, line?.unitConversionFactorToMT);
+    });
+    const event: OrderFulfillment = {
+      uid: uid(type === "sales" ? "dlv" : "rcpt"), createdAt: now, updatedAt: now,
+      orderType: type, orderUid: order.uid, orderNumber: order.orderNumber,
+      idempotencyKey, eventType: type === "sales" ? "delivery" : "receipt",
+      eventDate: input.eventDate, referenceNumber: trip.tripNumber,
+      vehicleNumber: trip.vehicleNumberSnapshot, transporterName: trip.transporterNameSnapshot,
+      driverName: trip.driverNameSnapshot,
+      totalQuantity: delivered, shortQuantity: short, cancelledQuantity: 0,
+      unit: allocations.every((item) => item.unit === primaryUnit) ? primaryUnit : "MIXED",
+      normalizedMT: normalized.every((value) => value !== null)
+        ? roundWeight(normalized.reduce((sum, value) => sum + (value ?? 0), 0)) : null,
+      overrideAuthorized: overrideUsed, overrideReason: overrideUsed ? input.overrideReason?.trim() : undefined,
+      lineAllocations: allocations, notes: (input.notes ?? "").trim() || "Synchronized from Trip " + trip.tripNumber,
+    };
+    const log = audit(order.uid, "update", "Trip " + trip.tripNumber + " synchronized " +
+      (type === "sales" ? "delivery" : "receipt") + " to " + order.orderNumber);
+    operations.push(
+      { action: "update", table: type === "sales" ? "salesOrders" : "purchaseOrders", uid: order.uid, record: { ...updatedOrder, uid: order.uid }, expectedRevision: row.revision },
+      { action: "create", table: "orderFulfillments", uid: event.uid, record: { ...event }, expectedRevision: 0 },
+      { action: "create", table: "auditLogs", uid: log.uid, record: { ...log }, expectedRevision: 0 },
+    );
+  };
+
+  for (const link of linked) {
+    if (link.type === "sales") {
+      const row = salesOrders.find((item) => item.uid === link.uid);
+      if (!row) throw new Error("Linked sales order is missing from the cloud.");
+      makeOrderFulfilment(row, "sales");
+    } else {
+      const row = purchaseOrders.find((item) => item.uid === link.uid);
+      if (!row) throw new Error("Linked purchase order is missing from the cloud.");
+      makeOrderFulfilment(row, "purchase");
+    }
+  }
+
+  const nextDelivered = roundWeight((trip.deliveredQuantity ?? 0) + delivered);
+  const nextShort = roundWeight((trip.shortQuantity ?? 0) + short);
+  const nextStatus: TripStatus = trip.loadedQuantity && nextDelivered + 0.0005 < trip.loadedQuantity && short <= 0
+    ? "partially_delivered" : "delivered";
+  const updated: Trip = {
+    ...trip, updatedAt: now, actualDeliveryDate: input.eventDate,
+    deliveredQuantity: nextDelivered, shortQuantity: nextShort,
+    excessQuantity: roundWeight((trip.excessQuantity ?? 0) + excess),
+    overrideAuthorized: trip.overrideAuthorized || Boolean(input.overrideAuthorized),
+    overrideReason: input.overrideAuthorized ? input.overrideReason?.trim() : trip.overrideReason,
+    orderFulfillmentSynced: linked.length > 0 || trip.orderFulfillmentSynced,
+    status: nextStatus,
+    statusHistory: [...(trip.statusHistory ?? []), {
+      fromStatus: trip.status, toStatus: nextStatus, timestamp: now,
+      note: "Recorded delivery: " + delivered + " " + (trip.unit ?? "MT") +
+        (short > 0 ? ", Short: " + short : "") +
+        (input.overrideAuthorized ? " [OVERRIDE: " + input.overrideReason?.trim() + "]" : ""),
+    }],
+  };
+  const tripLog = audit(trip.uid, "update", "Trip " + trip.tripNumber + " delivery recorded: " + delivered + " " + (trip.unit ?? "MT"));
+  operations.push(
+    { action: "update", table: "trips", uid: trip.uid, record: { ...updated }, expectedRevision: current.revision },
+    { action: "create", table: "auditLogs", uid: tripLog.uid, record: { ...tripLog }, expectedRevision: 0 },
+  );
+  await applyCloudBatch(operations);
+  return updated;
 }
