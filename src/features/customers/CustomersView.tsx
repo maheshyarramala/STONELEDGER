@@ -250,7 +250,7 @@ export function CustomersView() {
         listAllCloudRecords<{ customerUid?: string }>('salesOrders'),
         listAllCloudRecords<{ customerUid?: string }>('salesInvoices')
       ]);
-      const linked = [salesOrders, salesInvoices].some((entry) => entry.record.customerUid === deleteTarget.uid);
+      const linked = salesOrders.some((entry) => entry.record.customerUid === deleteTarget.uid) || salesInvoices.some((entry) => entry.record.customerUid === deleteTarget.uid);
       if (linked) throw new Error(`Cannot delete "${deleteTarget.legalName}" because it is linked to existing sales orders or invoices. Mark it inactive instead.`);
       await applyCloudBatch([{ action: 'delete', table: 'customers', uid: deleteTarget.uid, expectedRevision: revision }]);
       setCustomers((current) => (current ?? []).filter((item) => item.uid !== deleteTarget.uid));

@@ -266,7 +266,7 @@ export function SuppliersView() {
         listAllCloudRecords<{ supplierUid?: string }>('purchaseOrders'),
         listAllCloudRecords<{ supplierUid?: string }>('purchaseInvoices')
       ]);
-      const linked = [purchaseOrders, purchaseInvoices].some((entry) => entry.record.supplierUid === deleteTarget.uid);
+      const linked = purchaseOrders.some((entry) => entry.record.supplierUid === deleteTarget.uid) || purchaseInvoices.some((entry) => entry.record.supplierUid === deleteTarget.uid);
       if (linked) throw new Error(`Cannot delete "${deleteTarget.factoryName}" because it is linked to existing purchase orders or invoices. Mark it inactive instead.`);
       await applyCloudBatch([{ action: 'delete', table: 'suppliers', uid: deleteTarget.uid, expectedRevision: revision }]);
       setSuppliers((current) => (current ?? []).filter((item) => item.uid !== deleteTarget.uid));
