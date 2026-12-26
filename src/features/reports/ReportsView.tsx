@@ -1,4 +1,5 @@
 import React from 'react';
+import { CloudFinanceReconciliation } from './CloudFinanceReconciliation';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { AlertTriangle, BarChart3, Download, FileText } from 'lucide-react';
@@ -218,6 +219,7 @@ export function ReportsView({ settings }: ReportsViewProps) {
           <TabsTrigger value="expenses">Expenses</TabsTrigger>
           <TabsTrigger value="pnl">Management P&amp;L</TabsTrigger>
           <TabsTrigger value="gst">GST Summary</TabsTrigger>
+          <TabsTrigger value="cloud-reconciliation">Cloud Reconciliation</TabsTrigger>
         </TabsList>
 
         {/* SALES */}
@@ -659,6 +661,8 @@ export function ReportsView({ settings }: ReportsViewProps) {
             </CardContent>
           </Card>
         </TabsContent>
+
+        <TabsContent value="cloud-reconciliation" className="mt-4 space-y-4"><CloudFinanceReconciliation /></TabsContent>
 
         {/* GST SUMMARY */}
         <TabsContent value="gst" className="mt-4 space-y-4">
