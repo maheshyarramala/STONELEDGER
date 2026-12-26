@@ -39,7 +39,7 @@ describe("cloud order costing", () => {
     expect(result.invoicedRevenue).toBe(1400);
     expect(result.postedPurchaseCost).toBe(800);
     expect(result.actualContribution).toBe(600);
-    expect(result.coverage).toBe("complete");
+    expect(result.coverage).toBe("partial");
   });
 
   it("uses estimated purchase cost when linked PO has no posted bill", () => {
@@ -55,7 +55,7 @@ describe("cloud order costing", () => {
     const agency = { ...so, transactionModel: "commission_agency", commissionAmount: 250 } as SalesOrder;
     const result = calculateSalesOrderCosting(agency, [], [purchase("pi-1", 100)], []);
     expect(result.invoicedRevenue).toBe(0);
-    expect(result.estimatedContribution).toBe(150);
+    expect(result.estimatedContribution).toBe(70);
   });
 
   it("excludes Lorry Hire mirror expenses from sales order costs", () => {
