@@ -1,9 +1,9 @@
-import type { AdvanceAllocationRecord, AdvanceRecord, LorryHireRecord, PaymentAllocationRecord, PaymentEventRecord, PaymentRecord, PurchaseInvoice, SalesInvoice } from "../db/types";
+import type { AdvanceAllocationRecord, AdvanceRecord, ExpenseRecord, LorryHireRecord, PaymentAllocationRecord, PaymentEventRecord, PaymentRecord, PurchaseInvoice, SalesInvoice } from "../db/types";
 
 export type InvoiceReconciliationIssue = {
   id: string;
   severity: "error" | "warning";
-  documentType: "sales_invoice" | "purchase_invoice" | "payment";
+  documentType: "sales_invoice" | "purchase_invoice" | "payment" | "expense" | "lorry_hire";
   documentUid: string;
   documentNumber: string;
   message: string;
@@ -20,6 +20,8 @@ export function reconcileCloudInvoices(input: {
   advanceAllocations: AdvanceAllocationRecord[];
   advances: AdvanceRecord[];
   paymentAllocations?: PaymentAllocationRecord[];
+  expenses?: ExpenseRecord[];
+  lorryHires?: LorryHireRecord[];
 }): InvoiceReconciliationIssue[] {
   const issues: InvoiceReconciliationIssue[] = [];
   const invoices = new Map<string, { type: "sales_invoice" | "purchase_invoice"; uid: string; number: string; partyUid: string; total: number; paid: number; balance: number; adjustedByNotes: boolean; status: string }>();
@@ -187,6 +189,79 @@ export function reconcileCloudInvoices(input: {
       const payment = paymentByUid.get(paymentUid)!;
       if (total > money(payment.amount) + 0.01) {
         issues.push({ id: "invoice-allocation-overpayment:" + paymentUid, severity: "error", documentType: "payment", documentUid: paymentUid, documentNumber: payment.referenceNumber, amount: money(total - payment.amount), message: "Active invoice allocation rows exceed the parent payment amount." });
+      }
+    }
+  }
+
+  if (input.paymentAllocations) {
+    const paymentByUid = new Map(input.payments.map((payment) => [payment.uid, payment]));
+    const expenseByUid = new Map((input.expenses ?? []).map((expense) => [expense.uid, expense]));
+    const hireByUid = new Map((input.lorryHires ?? []).map((hire) => [hire.uid, hire]));
+    const expenseTotals = new Map<string, number>();
+    const paymentTotals = new Map<string, number>();
+    for (const allocation of input.paymentAllocations) {
+      if (allocation.status === "reversed") {
+        if (allocation.targetType === "expense" && (!allocation.reversedAt || !allocation.reversalReason?.trim())) {
+          issues.push({ id: "expense-allocation-reversal-audit:" + allocation.uid, severity: "warning", documentType: "expense", documentUid: allocation.uid, documentNumber: allocation.targetNumber, amount: money(allocation.allocatedAmount), message: "Reversed expense allocation is missing its reversal timestamp or reason." });
+        }
+        continue;
+      }
+      if (!Number.isFinite(Number(allocation.allocatedAmount)) || Number(allocation.allocatedAmount) <= 0) {
+        if (allocation.targetType === "expense") issues.push({ id: "expense-allocation-amount:" + allocation.uid, severity: "error", documentType: "expense", documentUid: allocation.uid, documentNumber: allocation.targetNumber, amount: money(allocation.allocatedAmount), message: "Active expense allocation must have a finite positive amount." });
+        continue;
+      }
+      paymentTotals.set(allocation.paymentUid, money((paymentTotals.get(allocation.paymentUid) ?? 0) + Number(allocation.allocatedAmount)));
+      if (allocation.targetType !== "expense") continue;
+      const payment = paymentByUid.get(allocation.paymentUid);
+      if (!payment || !activePayment(payment)) {
+        issues.push({ id: "expense-allocation-source:" + allocation.uid, severity: "error", documentType: "expense", documentUid: allocation.uid, documentNumber: allocation.targetNumber, amount: money(allocation.allocatedAmount), message: !payment ? "Active expense allocation references a missing payment." : "Active expense allocation remains linked to a reversed or cancelled payment." });
+        continue;
+      }
+      if (allocation.paymentRefNumber !== payment.referenceNumber) {
+        issues.push({ id: "expense-allocation-reference:" + allocation.uid, severity: "error", documentType: "expense", documentUid: allocation.uid, documentNumber: payment.referenceNumber, amount: money(allocation.allocatedAmount), message: "Expense allocation reference does not match its parent payment." });
+      }
+      const expense = expenseByUid.get(allocation.targetUid);
+      if (!expense || expense.status === "cancelled") {
+        issues.push({ id: "expense-allocation-target:" + allocation.uid, severity: "error", documentType: "expense", documentUid: allocation.uid, documentNumber: allocation.targetNumber, amount: money(allocation.allocatedAmount), message: !expense ? "Active expense allocation references a missing expense." : "Active expense allocation references a cancelled expense." });
+        continue;
+      }
+      if (payment.partyType !== "supplier" || payment.paymentType !== "supplier_payment" || allocation.partyType !== "supplier" || allocation.partyUid !== payment.partyUid || expense.vendorType !== "supplier" || expense.vendorUid !== payment.partyUid) {
+        issues.push({ id: "expense-allocation-party:" + allocation.uid, severity: "error", documentType: "expense", documentUid: allocation.uid, documentNumber: expense.expenseNumber, amount: money(allocation.allocatedAmount), message: "Expense allocation must link a supplier payment to an expense recorded against that same supplier." });
+      }
+      if (allocation.targetNumber !== expense.expenseNumber) {
+        issues.push({ id: "expense-allocation-document-reference:" + allocation.uid, severity: "warning", documentType: "expense", documentUid: expense.uid, documentNumber: expense.expenseNumber, amount: money(allocation.allocatedAmount), message: "Expense allocation document number does not match its expense record." });
+      }
+      expenseTotals.set(expense.uid, money((expenseTotals.get(expense.uid) ?? 0) + Number(allocation.allocatedAmount)));
+    }
+    for (const [paymentUid, allocated] of paymentTotals) {
+      const payment = paymentByUid.get(paymentUid);
+      if (payment && activePayment(payment) && allocated > money(payment.amount) + 0.01) {
+        issues.push({ id: "payment-allocation-overallocated:" + paymentUid, severity: "error", documentType: "payment", documentUid: paymentUid, documentNumber: payment.referenceNumber, amount: money(allocated - payment.amount), message: "Active normalized allocations across invoices, expenses and Lorry Hire exceed the parent payment amount." });
+      }
+    }
+    for (const expense of input.expenses ?? []) {
+      if (expense.status === "cancelled") continue;
+      const allocated = money(expenseTotals.get(expense.uid) ?? 0);
+      const recordedPaid = money(expense.paidAmount);
+      const total = money(expense.amount);
+      const recordedBalance = money(expense.balanceDue ?? Math.max(0, total - recordedPaid));
+      if (allocated > total + 0.01) {
+        issues.push({ id: "expense-overallocated:" + expense.uid, severity: "error", documentType: "expense", documentUid: expense.uid, documentNumber: expense.expenseNumber, amount: money(allocated - total), message: "Active payment allocation rows exceed the expense total." });
+      }
+      if (Math.abs(recordedPaid - allocated) > 0.01) {
+        issues.push({ id: "expense-paid-drift:" + expense.uid, severity: "warning", documentType: "expense", documentUid: expense.uid, documentNumber: expense.expenseNumber, amount: money(Math.abs(recordedPaid - allocated)), message: "Expense paid amount does not match its active supplier payment allocation rows." });
+      }
+      const expectedBalance = money(Math.max(0, total - recordedPaid));
+      if (Math.abs(recordedBalance - expectedBalance) > 0.01) {
+        issues.push({ id: "expense-balance-drift:" + expense.uid, severity: "warning", documentType: "expense", documentUid: expense.uid, documentNumber: expense.expenseNumber, amount: money(Math.abs(recordedBalance - expectedBalance)), message: "Expense outstanding balance does not match its total less recorded payments." });
+      }
+      if (expense.sourceType === "lorry_hire") {
+        const hire = expense.sourceUid ? hireByUid.get(expense.sourceUid) : undefined;
+        if (!hire || hire.status === "cancelled") {
+          issues.push({ id: "lorry-hire-expense-source:" + expense.uid, severity: "error", documentType: "expense", documentUid: expense.uid, documentNumber: expense.expenseNumber, amount: total, message: "Lorry Hire-linked expense references a missing or cancelled Lorry Hire voucher." });
+        } else if (expense.linkedTransporterUid && hire.transporterUid && expense.linkedTransporterUid !== hire.transporterUid) {
+          issues.push({ id: "lorry-hire-expense-party:" + expense.uid, severity: "error", documentType: "expense", documentUid: expense.uid, documentNumber: expense.expenseNumber, amount: total, message: "Lorry Hire-linked expense transporter does not match its source voucher." });
+        }
       }
     }
   }
