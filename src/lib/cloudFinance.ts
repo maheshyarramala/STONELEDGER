@@ -239,6 +239,8 @@ export async function applyCloudAdvanceToTarget(input:ApplyCloudAdvanceInput):Pr
  const target=tr.record as any;
  if(input.targetType==="sales_invoice"?!isFinalizedSalesInvoice(target):input.targetType==="purchase_invoice"?!isFinalizedPurchaseInvoice(target):target.status!=="confirmed")throw new Error("Only finalized invoices or confirmed Lorry Hire vouchers can receive an advance adjustment.");
  const expectedParty=input.targetType==="sales_invoice"?target.customerUid:input.targetType==="purchase_invoice"?target.supplierUid:target.transporterUid;
+ if(input.targetType==="sales_invoice"&&(adv.partyType!=="customer"||adv.direction!=="received"))throw new Error("Only a received customer advance can be adjusted against a sales invoice.");
+ if(input.targetType==="purchase_invoice"&&(adv.partyType!=="supplier"||adv.direction!=="paid"))throw new Error("Only a paid supplier advance can be adjusted against a purchase invoice.");
  if(input.targetType==="lorry_hire"&&(adv.partyType!=="transporter"||adv.direction!=="paid"))throw new Error("Only a paid transporter advance can be adjusted against Lorry Hire.");
  if(expectedParty&&expectedParty!==adv.partyUid)throw new Error("The selected document does not belong to the advance party.");
  const outstanding=input.targetType==="lorry_hire"?getLorryHireOutstanding(target):roundCurrency(target.balanceDue??Math.max(0,target.totalAmount-(input.targetType==="sales_invoice"?(target.receivedAmount??0):(target.paidAmount??0))));
