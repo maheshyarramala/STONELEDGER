@@ -80,9 +80,9 @@ export async function recordCloudPayment(input:RecordCloudPaymentInput):Promise<
   listAllCloudRecords<BusinessProfile>("businessProfiles"),listAllCloudRecords<Customer>("customers"),listAllCloudRecords<Supplier>("suppliers"),listAllCloudRecords<Transporter>("transporters"),
   listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices"),listAllCloudRecords<LorryHireRecord>("lorryHires"),listAllCloudRecords<ExpenseRecord>("expenses"),listAllCloudRecords<Seq>("documentSequences")
  ]);
- const party=(input.partyType==="customer"?customers:input.partyType==="supplier"?suppliers:input.partyType==="transporter"?transporters:[]).find(x=>x.uid===input.partyUid)?.record as any;
+ const party=(input.partyType==="customer"?customers:input.partyType==="supplier"?suppliers:[]).find(x=>x.uid===input.partyUid)?.record as any;
  if(input.partyType!=="other"&&!party)throw new Error("Selected party was not found in the central database.");
- const partyName=input.partyType==="customer"?party.legalName:input.partyType==="supplier"?(party.factoryName||party.legalName):input.partyType==="transporter"?party.name:(input.partyNameFallback||"Other Party").trim();
+ const partyName=input.partyType==="customer"?party.legalName:input.partyType==="supplier"?(party.factoryName||party.legalName):(input.partyNameFallback||"Other Party").trim();
  const tables={sales_invoice:sales,purchase_invoice:purchases,lorry_hire:hires,expense:expenses};
  const resolved=[];
  for(const a of (input.allocations??[]).filter(x=>roundCurrency(x.allocatedAmount)>0)){
@@ -96,7 +96,7 @@ export async function recordCloudPayment(input:RecordCloudPaymentInput):Promise<
  }
  const validation=validatePaymentAllocation({paymentAmount:amount,allocations:resolved.map(x=>({targetType:x.type,targetUid:x.row.uid,targetNumber:x.number,allocatedAmount:x.amount,eligibleOutstanding:x.outstanding})),allowUnallocatedAsAdvance:input.keepUnallocatedAsAdvance??true});
  if(!validation.ok)throw new Error(validation.errors[0]);
- const seqType:DocumentSequenceType=input.partyType==="customer"&&direction==="received_from_customer"?"payment_receipt":input.partyType==="supplier"?"supplier_payment_voucher":input.partyType==="transporter"?"transporter_payment_voucher":"expense_voucher";
+ const seqType:DocumentSequenceType=input.partyType==="customer"&&direction==="received_from_customer"?"payment_receipt":input.partyType==="supplier"?"supplier_payment_voucher":"expense_voucher";
  const paymentUid=uid("pay"),ops:CloudBatchOperation[]=[],seqNumber=await allocateSequence(seqType,fy,sequences,paymentUid,ops);
  const entries:PaymentAllocationEntry[]=resolved.map(x=>({invoiceUid:x.row.uid,invoiceNumber:x.number,allocatedAmount:x.amount,targetType:x.type}));
  const payment:PaymentRecord={uid:paymentUid,createdAt:now,updatedAt:now,referenceNumber:seqNumber,financialYear:fy,paymentType:input.paymentType,direction,partyType:input.partyType,partyUid:input.partyUid,partyNameSnapshot:partyName,paymentDate:input.paymentDate,currency:"INR",mode:input.mode,amount,allocatedAmount:validation.totalAllocated,unallocatedAmount:validation.unallocatedAmount,allocations:entries,bankAccountDescription:input.bankAccountDescription?.trim(),bankOrUpiRef:input.bankOrUpiRef?.trim()||input.upiRef?.trim(),upiRef:input.upiRef?.trim(),chequeNumber:input.chequeNumber?.trim(),chequeDate:input.chequeDate?.trim(),attachmentName:input.attachmentName,attachmentDataUrl:input.attachmentDataUrl,status:"posted",notes:(input.notes??"").trim()};
