@@ -263,4 +263,29 @@ describe("cloud invoice reconciliation", () => {
     expect(issues.some(x=>x.id==="transporter-payment-terminal-event-mismatch:"+payment.uid)).toBe(true);
     expect(issues.some(x=>x.id==="transporter-payment-event-orphan:evt-orphan")).toBe(true);
   });
+
+  it("detects active invoice allocation rows linked to reversed payments", () => {
+    const reversed = payment({ uid: "pay-row-reversed", status: "reversed", referenceNumber: "PAY-REV" });
+    const allocation = { uid: "pa-row-reversed", paymentUid: reversed.uid, paymentRefNumber: reversed.referenceNumber, partyType: "customer", partyUid: "cust-1", targetType: "sales_invoice", targetUid: "si-1", targetNumber: "SI-001", allocatedAmount: 100, allocationDate: "2026-12-01", status: "active" } as PaymentAllocationRecord;
+    const issues = reconcileCloudInvoices({ salesInvoices: [sales()], purchaseInvoices: [], payments: [reversed], advanceAllocations: [], advances: [], paymentAllocations: [allocation] });
+    expect(issues.some((issue) => issue.id === "invoice-allocation-source:" + allocation.uid && issue.severity === "error")).toBe(true);
+  });
+
+  it("validates invoice allocation targets, parties, amounts and parent payment totals", () => {
+    const active = payment({ uid: "pay-row-active", status: "posted", referenceNumber: "PAY-ACT", amount: 100 });
+    const rows = [
+      { uid: "pa-row-valid", paymentUid: active.uid, paymentRefNumber: active.referenceNumber, partyType: "customer", partyUid: "cust-1", targetType: "sales_invoice", targetUid: "si-1", targetNumber: "SI-001", allocatedAmount: 70, allocationDate: "2026-12-01", status: "active" },
+      { uid: "pa-row-wrong-party", paymentUid: active.uid, paymentRefNumber: active.referenceNumber, partyType: "customer", partyUid: "cust-2", targetType: "sales_invoice", targetUid: "si-1", targetNumber: "SI-001", allocatedAmount: 50, allocationDate: "2026-12-01", status: "active" },
+    ] as PaymentAllocationRecord[];
+    const issues = reconcileCloudInvoices({ salesInvoices: [sales()], purchaseInvoices: [], payments: [active], advanceAllocations: [], advances: [], paymentAllocations: rows });
+    expect(issues.some((issue) => issue.id === "invoice-allocation-party:" + rows[1].uid)).toBe(true);
+    expect(issues.some((issue) => issue.id === "invoice-allocation-overpayment:" + active.uid && issue.amount === 20)).toBe(true);
+  });
+
+  it("warns when reversed invoice allocations lack reversal audit details", () => {
+    const active = payment({ uid: "pay-row-audit", status: "posted", referenceNumber: "PAY-AUDIT", amount: 100 });
+    const allocation = { uid: "pa-row-audit", paymentUid: active.uid, paymentRefNumber: active.referenceNumber, partyType: "customer", partyUid: "cust-1", targetType: "sales_invoice", targetUid: "si-1", targetNumber: "SI-001", allocatedAmount: 100, allocationDate: "2026-12-01", status: "reversed" } as PaymentAllocationRecord;
+    const issues = reconcileCloudInvoices({ salesInvoices: [sales()], purchaseInvoices: [], payments: [active], advanceAllocations: [], advances: [], paymentAllocations: [allocation] });
+    expect(issues.some((issue) => issue.id === "invoice-allocation-reversal-audit:" + allocation.uid && issue.severity === "warning")).toBe(true);
+  });
 });

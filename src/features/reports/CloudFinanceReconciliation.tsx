@@ -151,6 +151,7 @@ export function CloudFinanceReconciliation() {
     payments: workspace.payments,
     advanceAllocations: workspace.advanceAllocations,
     advances: workspace.advances,
+    paymentAllocations: workspace.paymentAllocations,
   }) : [], [workspace]);
   const transporterSettlementIssues = React.useMemo(() => workspace ? reconcileCloudTransporterSettlements({ lorryHires: workspace.lorryHires, payments: workspace.payments, paymentAllocations: workspace.paymentAllocations, advances: workspace.advances, advanceAllocations: workspace.advanceAllocations, paymentEvents: workspace.paymentEvents }) : [], [workspace]);
   const allReconciliationIssues = [...reconciliationIssues, ...transporterSettlementIssues];

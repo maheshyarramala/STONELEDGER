@@ -19,6 +19,7 @@ export function reconcileCloudInvoices(input: {
   payments: PaymentRecord[];
   advanceAllocations: AdvanceAllocationRecord[];
   advances: AdvanceRecord[];
+  paymentAllocations?: PaymentAllocationRecord[];
 }): InvoiceReconciliationIssue[] {
   const issues: InvoiceReconciliationIssue[] = [];
   const invoices = new Map<string, { type: "sales_invoice" | "purchase_invoice"; uid: string; number: string; partyUid: string; total: number; paid: number; balance: number; adjustedByNotes: boolean; status: string }>();
@@ -103,6 +104,45 @@ export function reconcileCloudInvoices(input: {
       issues.push({ id: "advance-party:" + allocation.uid, severity: "error", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.advanceNumber, amount: money(allocation.allocatedAmount), message: "Advance party does not match the invoice party." });
     }
     add(target.uid, money(allocation.allocatedAmount));
+  }
+
+  if (input.paymentAllocations) {
+    const paymentByUid = new Map(input.payments.map((payment) => [payment.uid, payment]));
+    const allocationTotals = new Map<string, number>();
+    for (const allocation of input.paymentAllocations) {
+      if (allocation.targetType !== "sales_invoice" && allocation.targetType !== "purchase_invoice") continue;
+      const payment = paymentByUid.get(allocation.paymentUid);
+      if (allocation.status === "reversed") {
+        if (!allocation.reversedAt || !allocation.reversalReason?.trim()) {
+          issues.push({ id: "invoice-allocation-reversal-audit:" + allocation.uid, severity: "warning", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.paymentRefNumber, amount: money(allocation.allocatedAmount), message: "Reversed invoice allocation is missing its reversal timestamp or reason." });
+        }
+        continue;
+      }
+      if (!payment || !activePayment(payment)) {
+        issues.push({ id: "invoice-allocation-source:" + allocation.uid, severity: "error", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.paymentRefNumber, amount: money(allocation.allocatedAmount), message: !payment ? "Active invoice allocation references a missing payment." : "Active invoice allocation remains linked to a reversed or cancelled payment." });
+        continue;
+      }
+      const target = invoices.get(allocation.targetUid);
+      if (!target || target.type !== allocation.targetType) {
+        issues.push({ id: "invoice-allocation-target:" + allocation.uid, severity: "error", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.paymentRefNumber, amount: money(allocation.allocatedAmount), message: "Active invoice allocation references a missing, cancelled or incompatible invoice." });
+        continue;
+      }
+      const expectedParty = target.type === "sales_invoice" ? "customer" : "supplier";
+      if (payment.partyType !== expectedParty || payment.partyUid !== target.partyUid || allocation.partyType !== expectedParty || allocation.partyUid !== target.partyUid) {
+        issues.push({ id: "invoice-allocation-party:" + allocation.uid, severity: "error", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.paymentRefNumber, amount: money(allocation.allocatedAmount), message: "Invoice allocation party does not match its payment and invoice." });
+      }
+      if (!Number.isFinite(Number(allocation.allocatedAmount)) || Number(allocation.allocatedAmount) <= 0) {
+        issues.push({ id: "invoice-allocation-amount:" + allocation.uid, severity: "error", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.paymentRefNumber, amount: money(allocation.allocatedAmount), message: "Active invoice allocation must have a finite positive amount." });
+        continue;
+      }
+      allocationTotals.set(payment.uid, money((allocationTotals.get(payment.uid) ?? 0) + allocation.allocatedAmount));
+    }
+    for (const [paymentUid, total] of allocationTotals) {
+      const payment = paymentByUid.get(paymentUid)!;
+      if (total > money(payment.amount) + 0.01) {
+        issues.push({ id: "invoice-allocation-overpayment:" + paymentUid, severity: "error", documentType: "payment", documentUid: paymentUid, documentNumber: payment.referenceNumber, amount: money(total - payment.amount), message: "Active invoice allocation rows exceed the parent payment amount." });
+      }
+    }
   }
 
   for (const invoice of invoices.values()) {
