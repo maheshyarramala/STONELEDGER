@@ -97,8 +97,10 @@ function toNicDate(isoDate?: string): string {
 }
 
 function toSafeInt(val: string | number | undefined): number {
-  const n = Number(String(val ?? '').replace(/\D/g, ''));
-  return Number.isFinite(n) ? n : 0;
+  const raw = String(val ?? '').trim();
+  if (!/^\d+$/.test(raw)) return Number.NaN;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) ? n : Number.NaN;
 }
 
 export function mapRecordToNicPayload(
@@ -107,7 +109,7 @@ export function mapRecordToNicPayload(
 ): NicEwbBillPayload {
   const fromState = toSafeInt(record.fromAddress?.stateCode);
   const toState = toSafeInt(record.toAddress?.stateCode);
-  const userGstin = (userGstinFallback || record.fromGstin || '').trim().toUpperCase();
+  const userGstin = (userGstinFallback || record.fromGstin || 'URP').trim().toUpperCase();
 
   const sourceItems =
     record.items && record.items.length > 0
@@ -141,11 +143,11 @@ export function mapRecordToNicPayload(
   const itemList: NicEwbItemPayload[] = sourceItems.map((it) => {
     const rawUnit = (it.qtyUnit || 'MT').trim().toUpperCase();
     return {
-      productName: (it.productName || '').trim().slice(0, 100),
-      productDesc: (it.productDesc || it.productName || '').trim().slice(0, 100),
+      productName: (it.productName || '').trim(),
+      productDesc: (it.productDesc || it.productName || '').trim(),
       hsnCode: toSafeInt(it.hsnCode),
       quantity: Number(it.quantity) || 0,
-      qtyUnit: UNIT_CODE_MAP[rawUnit] ?? rawUnit.slice(0, 3),
+      qtyUnit: UNIT_CODE_MAP[rawUnit] ?? rawUnit,
       taxableAmount: roundCurrency(it.taxableAmount || 0),
       cgstRate: Number(it.cgstRate) || 0,
       sgstRate: Number(it.sgstRate) || 0,
@@ -161,21 +163,21 @@ export function mapRecordToNicPayload(
     subSupplyType: Number(record.subSupplyType) || 1,
     subSupplyDesc: (record.subSupplyDesc || '').trim().slice(0, 100),
     docType: (record.docType || 'INV').trim().toUpperCase().slice(0, 3),
-    docNo: (record.docNumber || '').trim().slice(0, 16),
+    docNo: (record.docNumber || '').trim(),
     docDate: toNicDate(record.docDate),
-    fromGstin: (record.fromGstin || 'URP').trim().toUpperCase(),
-    fromTrdName: (record.fromTradeName || '').trim().slice(0, 100),
-    fromAddr1: (record.fromAddress?.line1 || '').trim().slice(0, 100),
-    fromAddr2: (record.fromAddress?.line2 || '').trim().slice(0, 100),
-    fromPlace: (record.fromAddress?.city || '').trim().slice(0, 50),
+    fromGstin: (record.fromGstin || userGstin || 'URP').trim().toUpperCase(),
+    fromTrdName: (record.fromTradeName || '').trim(),
+    fromAddr1: (record.fromAddress?.line1 || '').trim(),
+    fromAddr2: (record.fromAddress?.line2 || '').trim(),
+    fromPlace: (record.fromAddress?.city || '').trim(),
     fromPincode: toSafeInt(record.fromAddress?.pinCode),
     fromStateCode: fromState,
     actFromStateCode: fromState,
     toGstin: (record.toGstin || 'URP').trim().toUpperCase(),
-    toTrdName: (record.toTradeName || '').trim().slice(0, 100),
-    toAddr1: (record.toAddress?.line1 || '').trim().slice(0, 100),
-    toAddr2: (record.toAddress?.line2 || '').trim().slice(0, 100),
-    toPlace: (record.toAddress?.city || '').trim().slice(0, 50),
+    toTrdName: (record.toTradeName || '').trim(),
+    toAddr1: (record.toAddress?.line1 || '').trim(),
+    toAddr2: (record.toAddress?.line2 || '').trim(),
+    toPlace: (record.toAddress?.city || '').trim(),
     toPincode: toSafeInt(record.toAddress?.pinCode),
     toStateCode: toState,
     actToStateCode: toState,
@@ -191,7 +193,7 @@ export function mapRecordToNicPayload(
     transMode: record.transMode || '1',
     transporterId: (record.transporterId || '').trim().toUpperCase(),
     transporterName: (record.transporterName || '').trim().slice(0, 50),
-    transDocNo: (record.transDocNumber || '').trim().slice(0, 16),
+    transDocNo: (record.transDocNumber || '').trim(),
     transDocDate: toNicDate(record.transDocDate),
     vehicleNo: (record.vehicleNumber || '').replace(/[\s-]+/g, '').toUpperCase(),
     vehicleType: record.vehicleType || 'R',
@@ -223,25 +225,53 @@ export function validateNicPayloadEnvelope(envelope: NicEwbBulkEnvelope): string
     errors.push('billLists must contain at least one record.');
     return errors;
   }
+  const validGstin = (value: string) => value === 'URP' || /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/.test(value);
+  const validState = (value: number) => Number.isInteger(value) && ((value >= 1 && value <= 38) || value === 97);
+  const validDate = (value: string) => {
+    const m = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
+    if (!m) return false;
+    const d = new Date(Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1])));
+    return d.getUTCFullYear() === Number(m[3]) && d.getUTCMonth() === Number(m[2]) - 1 && d.getUTCDate() === Number(m[1]);
+  };
   envelope.billLists.forEach((b, idx) => {
     const tag = `Bill #${idx + 1} (${b.docNo || 'no docNo'})`;
-    if (!b.docNo) errors.push(`${tag}: docNo is required.`);
-    if (!/^\d{2}\/\d{2}\/\d{4}$/.test(b.docDate)) errors.push(`${tag}: docDate must be DD/MM/YYYY.`);
-    if (!b.fromPincode || String(b.fromPincode).length !== 6) {
-      errors.push(`${tag}: fromPincode must be 6 digits.`);
+    if (!b.userGstin || !validGstin(b.userGstin)) errors.push(`${tag}: userGstin must be a valid GSTIN or URP.`);
+    if (!b.docNo.trim()) errors.push(`${tag}: docNo is required.`);
+    if (b.docNo.length > 16) errors.push(`${tag}: docNo exceeds the 16-character NIC limit; it was not truncated.`);
+    if (!validDate(b.docDate)) errors.push(`${tag}: docDate must be a real date in DD/MM/YYYY format.`);
+    if (!b.fromTrdName.trim()) errors.push(`${tag}: fromTrdName is required.`);
+    if (!b.toTrdName.trim()) errors.push(`${tag}: toTrdName is required.`);
+    if (!validGstin(b.fromGstin)) errors.push(`${tag}: fromGstin must be a valid GSTIN or URP.`);
+    if (!validGstin(b.toGstin)) errors.push(`${tag}: toGstin must be a valid GSTIN or URP.`);
+    if (!b.fromAddr1.trim() || b.fromAddr1.length > 100) errors.push(`${tag}: fromAddr1 is required and must not exceed 100 characters.`);
+    if (!b.toAddr1.trim() || b.toAddr1.length > 100) errors.push(`${tag}: toAddr1 is required and must not exceed 100 characters.`);
+    if (!b.fromPlace.trim() || b.fromPlace.length > 50) errors.push(`${tag}: fromPlace is required and must not exceed 50 characters.`);
+    if (!b.toPlace.trim() || b.toPlace.length > 50) errors.push(`${tag}: toPlace is required and must not exceed 50 characters.`);
+    if (!Number.isInteger(b.fromPincode) || String(b.fromPincode).length !== 6) errors.push(`${tag}: fromPincode must be 6 digits.`);
+    if (!Number.isInteger(b.toPincode) || String(b.toPincode).length !== 6) errors.push(`${tag}: toPincode must be 6 digits.`);
+    if (!validState(b.fromStateCode)) errors.push(`${tag}: fromStateCode is missing or invalid.`);
+    if (!validState(b.toStateCode)) errors.push(`${tag}: toStateCode is missing or invalid.`);
+    if (!Number.isInteger(b.transDistance) || b.transDistance < 0) errors.push(`${tag}: transDistance must be a non-negative whole number.`);
+    if (!['1', '2', '3', '4'].includes(b.transMode)) errors.push(`${tag}: transMode must be 1, 2, 3 or 4.`);
+    if (b.docType.length !== 3) errors.push(`${tag}: docType must be a 3-character NIC document code.`);
+    if (!Array.isArray(b.itemList) || b.itemList.length === 0) errors.push(`${tag}: itemList must have at least one item.`);
+    else b.itemList.forEach((it, i) => {
+      const itemTag = `${tag} item ${i + 1}`;
+      if (!it.productName.trim() || it.productName.length > 100) errors.push(`${itemTag}: productName is required and must not exceed 100 characters.`);
+      if (!it.productDesc.trim() || it.productDesc.length > 100) errors.push(`${itemTag}: productDesc is required and must not exceed 100 characters.`);
+      if (!Number.isInteger(it.hsnCode) || ![4, 6, 8].includes(String(it.hsnCode).length)) errors.push(`${itemTag}: HSN must contain 4, 6 or 8 digits.`);
+      if (!Number.isFinite(it.quantity) || it.quantity <= 0) errors.push(`${itemTag}: quantity must be greater than zero.`);
+      if (!it.qtyUnit.trim() || it.qtyUnit.length > 3) errors.push(`${itemTag}: qtyUnit must be a valid 1–3 character UQC.`);
+      for (const [name, value] of Object.entries({ taxableAmount: it.taxableAmount, cgstRate: it.cgstRate, sgstRate: it.sgstRate, igstRate: it.igstRate, cessRate: it.cessRate, cessNonadvol: it.cessNonadvol })) {
+        if (!Number.isFinite(value) || value < 0) errors.push(`${itemTag}: ${name} must be a non-negative number.`);
+      }
+    });
+    for (const [name, value] of Object.entries({ totalValue: b.totalValue, cgstValue: b.cgstValue, sgstValue: b.sgstValue, igstValue: b.igstValue, cessValue: b.cessValue, totInvValue: b.totInvValue })) {
+      if (!Number.isFinite(value) || value < 0) errors.push(`${tag}: ${name} must be a non-negative number.`);
     }
-    if (!b.toPincode || String(b.toPincode).length !== 6) {
-      errors.push(`${tag}: toPincode must be 6 digits.`);
-    }
-    if (!b.fromStateCode) errors.push(`${tag}: fromStateCode is required.`);
-    if (!b.toStateCode) errors.push(`${tag}: toStateCode is required.`);
-    if (!Array.isArray(b.itemList) || b.itemList.length === 0) {
-      errors.push(`${tag}: itemList must have at least one item.`);
-    } else {
-      b.itemList.forEach((it, i) => {
-        if (!it.hsnCode) errors.push(`${tag} item ${i + 1}: hsnCode is required.`);
-      });
-    }
+    if (!Number.isFinite(b.otherValue)) errors.push(`${tag}: otherValue must be a finite number.`);
+    if (b.transMode === '1' && !b.vehicleNo && !b.transporterId) errors.push(`${tag}: road mode requires a vehicle number or transporter ID.`);
+    if (b.transMode !== '1' && (!b.transDocNo || !b.transDocDate)) errors.push(`${tag}: rail, air and ship modes require transport document number and date.`);
   });
   return errors;
 }

@@ -13,7 +13,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { BusinessProfile, EwayBillEvent, EwayBillRecord, EwbStatus } from '@/src/db/types';
+import type { BusinessProfile, EwayBillEvent, EwayBillRecord, EwbLineItem, EwbStatus } from '@/src/db/types';
 import { EWB_STATUS_LABELS, createCloudEwbFromDeliveryChallan, createCloudEwbFromSalesInvoice, createCloudManualEwbDraft, deleteCloudEwb, exportCloudEwayBills, importCloudEwbPortalResponse, loadCloudEwayBillWorkspace, saveCloudEwbPartA, saveCloudEwbPartB, transitionCloudEwbStatus, validateCloudEwb, type CloudEwayBill } from '@/src/lib/cloudEwayBills';
 import { formatDateIN, formatINR } from '@/src/lib/format';
 import {
@@ -153,10 +153,10 @@ export function EwayBillCentreView() {
 
   const handleCreate = async () => {
     try {
-      if (!Number.isFinite(createDistanceKm) || createDistanceKm <= 0) {
-        throw new Error('Enter Approximate Distance (km) to calculate validity.');
+      if (!Number.isFinite(createDistanceKm) || createDistanceKm < 0) {
+        throw new Error('Approximate Distance (km) cannot be negative.');
       }
-      const dist = Math.max(1, Math.round(createDistanceKm));
+      const dist = Math.max(0, Math.round(createDistanceKm));
       let created: EwayBillRecord;
       if (createSource === 'invoice') {
         if (!pickedInvoiceUid) throw new Error('Select a finalized Tax Invoice.');
@@ -199,7 +199,7 @@ export function EwayBillCentreView() {
 
   const handleSavePartB = async () => {
     if (!activeEwb) return;
-    if (!Number.isFinite(editPartB.transDistanceKm) || editPartB.transDistanceKm <= 0) {
+    if (!Number.isFinite(editPartB.transDistanceKm) || editPartB.transDistanceKm < 0) {
       toast.error('Approximate Distance (km) is required to calculate Valid Upto.');
       return;
     }
@@ -348,6 +348,29 @@ export function EwayBillCentreView() {
     })
     .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
 
+  const updateEwbItem = (index: number, patch: Partial<EwbLineItem>) => {
+    setEditPartA((previous) => ({
+      ...previous,
+      items: (previous.items ?? []).map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item),
+    }));
+  };
+  const addEwbItem = () => {
+    const item: EwbLineItem = {
+      id: crypto.randomUUID(), productName: '', productDesc: '', hsnCode: '',
+      quantity: 0, qtyUnit: 'NOS', taxableAmount: 0,
+      cgstRate: 0, sgstRate: 0, igstRate: 0, cessRate: 0, cessNonadvol: 0,
+    };
+    setEditPartA((previous) => ({ ...previous, items: [...(previous.items ?? []), item] }));
+  };
+  const updateEwbAddress = (side: 'fromAddress' | 'toAddress', field: 'line1' | 'line2' | 'city' | 'state' | 'stateCode' | 'pinCode', value: string) => {
+    setEditPartA((previous) => ({
+      ...previous,
+      [side]: {
+        ...(previous[side] ?? { line1: '', city: '', state: '', stateCode: '', pinCode: '' }),
+        [field]: value,
+      },
+    }));
+  };
   const liveReport = activeEwb ? validateEwayBillRecord(activeEwb) : null;
   const validityEst = activeEwb
     ? estimateRule138ValidityDays({
@@ -606,9 +629,9 @@ export function EwayBillCentreView() {
               <NumberInput
                 id="ewb-create-distance"
                 integer
-                min={1}
+                min={0}
                 blankWhenZero
-                placeholder="e.g. 250"
+                placeholder="e.g. 250 (0 = portal auto-distance where supported)"
                 value={createDistanceKm}
                 onValueChange={(val) => setCreateDistanceKm(val ?? 0)}
                 className="font-mono tabular-nums"
@@ -715,10 +738,7 @@ export function EwayBillCentreView() {
                         {EWB_TRANSACTION_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                       </SelectNative>
                     </div>
-                    <div className="space-y-1">
-                      <Label>HSN Code (Never auto-filled)</Label>
-                      <Input value={editPartA.hsnCode || ''} onChange={(e) => setEditPartA((p) => ({ ...p, hsnCode: e.target.value }))} />
-                    </div>
+                    
                     <div className="space-y-1">
                       <Label>From Trade Name</Label>
                       <Input value={editPartA.fromTradeName || ''} onChange={(e) => setEditPartA((p) => ({ ...p, fromTradeName: e.target.value }))} />
@@ -735,40 +755,53 @@ export function EwayBillCentreView() {
                       <Label>To GSTIN (or URP)</Label>
                       <Input value={editPartA.toGstin || ''} onChange={(e) => setEditPartA((p) => ({ ...p, toGstin: e.target.value.toUpperCase() }))} />
                     </div>
-                    <div className="space-y-1">
-                      <Label>Product Name</Label>
-                      <Input value={editPartA.productName || ''} onChange={(e) => setEditPartA((p) => ({ ...p, productName: e.target.value }))} />
+                    
+                    
+                    
+                    
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    {(['fromAddress', 'toAddress'] as const).map((side) => {
+                      const address = editPartA[side] ?? { line1: '', line2: '', city: '', state: '', stateCode: '', pinCode: '' };
+                      const title = side === 'fromAddress' ? 'Supplier / From Address' : 'Recipient / To Address';
+                      return (
+                        <div key={side} className="rounded-md border border-border p-3 space-y-2">
+                          <div className="font-semibold text-sm">{title}</div>
+                          <div className="space-y-1"><Label>Address Line 1 *</Label><Input value={address.line1 || ''} onChange={(e) => updateEwbAddress(side, 'line1', e.target.value)} /></div>
+                          <div className="space-y-1"><Label>Address Line 2</Label><Input value={address.line2 || ''} onChange={(e) => updateEwbAddress(side, 'line2', e.target.value)} /></div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <div className="space-y-1"><Label>City / Place *</Label><Input value={address.city || ''} onChange={(e) => updateEwbAddress(side, 'city', e.target.value)} /></div>
+                            <div className="space-y-1"><Label>State</Label><Input value={address.state || ''} onChange={(e) => updateEwbAddress(side, 'state', e.target.value)} /></div>
+                            <div className="space-y-1"><Label>State Code *</Label><Input value={address.stateCode || ''} maxLength={2} onChange={(e) => updateEwbAddress(side, 'stateCode', e.target.value.replace(/[^0-9]/g, '').slice(0, 2))} /></div>
+                            <div className="space-y-1"><Label>PIN Code *</Label><Input value={address.pinCode || ''} maxLength={6} inputMode="numeric" onChange={(e) => updateEwbAddress(side, 'pinCode', e.target.value.replace(/[^0-9]/g, '').slice(0, 6))} /></div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="rounded-md border border-border p-3 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div><div className="font-semibold text-sm">Goods Line Items</div><p className="text-xs text-muted-foreground">Enter actual HSN, quantity, taxable value and tax rates for every consignment item. Values are not guessed.</p></div>
+                      <Button type="button" size="sm" variant="outline" onClick={addEwbItem}><Plus className="h-3.5 w-3.5 mr-1" /> Add Item</Button>
                     </div>
-                    <div className="space-y-1">
-                      <Label>Quantity ({editPartA.unit || 'MT'})</Label>
-                      <NumberInput
-                        min={0}
-                        blankWhenZero
-                        value={editPartA.quantity ?? 0}
-                        onValueChange={(val) => setEditPartA((p) => ({ ...p, quantity: val ?? 0 }))}
-                        className="font-mono tabular-nums"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label>Taxable Value (₹)</Label>
-                      <NumberInput
-                        min={0}
-                        blankWhenZero
-                        value={editPartA.taxableValue ?? 0}
-                        onValueChange={(val) => setEditPartA((p) => ({ ...p, taxableValue: val ?? 0 }))}
-                        className="font-mono tabular-nums"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label>Total Invoice Value (₹)</Label>
-                      <NumberInput
-                        min={0}
-                        blankWhenZero
-                        value={editPartA.totalInvoiceValue ?? 0}
-                        onValueChange={(val) => setEditPartA((p) => ({ ...p, totalInvoiceValue: val ?? 0 }))}
-                        className="font-mono tabular-nums"
-                      />
-                    </div>
+                    {(editPartA.items ?? []).length === 0 ? <p className="text-xs text-amber-700">No goods lines yet. Add at least one item before validation and export.</p> : (editPartA.items ?? []).map((item, index) => (
+                      <div key={item.id} className="rounded-md bg-muted/30 p-3 space-y-2">
+                        <div className="flex items-center justify-between"><span className="font-medium text-xs">Item {index + 1}</span><Button type="button" size="sm" variant="ghost" onClick={() => setEditPartA((previous) => ({ ...previous, items: (previous.items ?? []).filter((_, itemIndex) => itemIndex !== index) }))}><Trash2 className="h-3.5 w-3.5" /><span className="sr-only">Remove item {index + 1}</span></Button></div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <div className="space-y-1"><Label>Product Name *</Label><Input value={item.productName} onChange={(e) => updateEwbItem(index, { productName: e.target.value, productDesc: item.productDesc || e.target.value })} /></div>
+                          <div className="space-y-1"><Label>HSN Code *</Label><Input value={item.hsnCode} onChange={(e) => updateEwbItem(index, { hsnCode: e.target.value.replace(/[^0-9]/g, '') })} /></div>
+                          <div className="space-y-1"><Label>Quantity *</Label><NumberInput min={0} value={item.quantity} onValueChange={(value) => updateEwbItem(index, { quantity: value ?? 0 })} /></div>
+                          <div className="space-y-1"><Label>UQC *</Label><Input value={item.qtyUnit} onChange={(e) => updateEwbItem(index, { qtyUnit: e.target.value.toUpperCase() })} placeholder="NOS / KGS / MTS" /></div>
+                          <div className="space-y-1"><Label>Taxable Amount (₹) *</Label><NumberInput min={0} value={item.taxableAmount} onValueChange={(value) => updateEwbItem(index, { taxableAmount: value ?? 0 })} /></div>
+                          <div className="space-y-1"><Label>CGST Rate (%)</Label><NumberInput min={0} value={item.cgstRate} onValueChange={(value) => updateEwbItem(index, { cgstRate: value ?? 0 })} /></div>
+                          <div className="space-y-1"><Label>SGST Rate (%)</Label><NumberInput min={0} value={item.sgstRate} onValueChange={(value) => updateEwbItem(index, { sgstRate: value ?? 0 })} /></div>
+                          <div className="space-y-1"><Label>IGST Rate (%)</Label><NumberInput min={0} value={item.igstRate} onValueChange={(value) => updateEwbItem(index, { igstRate: value ?? 0 })} /></div>
+                          <div className="space-y-1"><Label>Cess Rate (%)</Label><NumberInput min={0} value={item.cessRate} onValueChange={(value) => updateEwbItem(index, { cessRate: value ?? 0 })} /></div>
+                          <div className="space-y-1"><Label>Non-ad valorem Cess (₹)</Label><NumberInput min={0} value={item.cessNonadvol ?? 0} onValueChange={(value) => updateEwbItem(index, { cessNonadvol: value ?? 0 })} /></div>
+                        </div>
+                      </div>
+                    ))}
+                    <div className="text-xs text-muted-foreground">Document totals are calculated from saved goods lines. Verify them against the source document before export.</div>
                   </div>
                   <div className="flex justify-end gap-2">
                     <Button type="button" onClick={() => void handleSavePartA()}>Save Part A Draft</Button>
@@ -804,7 +837,7 @@ export function EwayBillCentreView() {
                       <Label>Approx. Distance (km) *</Label>
                       <NumberInput
                         integer
-                        min={1}
+                        min={0}
                         blankWhenZero
                         value={editPartB.transDistanceKm}
                         onValueChange={(val) => setEditPartB((p) => ({ ...p, transDistanceKm: val ?? 0 }))}

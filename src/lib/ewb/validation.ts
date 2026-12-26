@@ -99,9 +99,7 @@ export function validateEwayBillRecord(record: EwayBillRecord): EwbValidationRep
   if (!record.docNumber?.trim()) structuralErrors.push('Document number is missing.');
   if (!record.docDate?.trim()) structuralErrors.push('Document date is missing.');
   if (record.docNumber && record.docNumber.trim().length > 16) {
-    businessWarnings.push(
-      `Document number "${record.docNumber}" exceeds 16 characters; NIC portal limits docNo to 16 chars.`
-    );
+    structuralErrors.push('Document number exceeds the 16-character NIC limit. Shorten it in the source document or use a compliant document reference.');
   }
   if (record.subSupplyType === '8' && !record.subSupplyDesc?.trim()) {
     structuralErrors.push('Sub-supply description is required when Sub-Supply Type is "Others".');
@@ -116,6 +114,7 @@ export function validateEwayBillRecord(record: EwayBillRecord): EwbValidationRep
     structuralErrors,
     businessWarnings
   );
+  if (!record.fromAddress?.line1?.trim()) structuralErrors.push('Supplier (From) address line 1 is missing.');
   if (!record.fromAddress?.stateCode || !getStateByCode(record.fromAddress.stateCode)) {
     structuralErrors.push('Supplier (From) state code is missing or invalid.');
   }
@@ -135,6 +134,7 @@ export function validateEwayBillRecord(record: EwayBillRecord): EwbValidationRep
     structuralErrors,
     businessWarnings
   );
+  if (!record.toAddress?.line1?.trim()) structuralErrors.push('Recipient (To) address line 1 is missing.');
   if (!record.toAddress?.stateCode || !getStateByCode(record.toAddress.stateCode)) {
     structuralErrors.push('Recipient (To) state code is missing or invalid.');
   }
@@ -179,6 +179,12 @@ export function validateEwayBillRecord(record: EwayBillRecord): EwbValidationRep
 
   // Value & Tax consistency
   const taxable = roundCurrency(record.taxableValue ?? 0);
+  if (items) {
+    const itemTaxable = roundCurrency(items.reduce((sum, item) => sum + (Number(item.taxableAmount) || 0), 0));
+    if (Math.abs(itemTaxable - taxable) > 0.02) {
+      structuralErrors.push('Goods line taxable total does not match the document taxable value. Review each goods line.');
+    }
+  }
   const cgst = roundCurrency(record.cgstAmount ?? 0);
   const sgst = roundCurrency(record.sgstAmount ?? 0);
   const igst = roundCurrency(record.igstAmount ?? 0);
