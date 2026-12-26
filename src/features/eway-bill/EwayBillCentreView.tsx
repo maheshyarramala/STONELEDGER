@@ -921,12 +921,13 @@ export function EwayBillCentreView() {
                         size="sm"
                         onClick={async () => {
                           try {
-                            const next = await transitionEwbStatus(
-                              activeEwb.id!,
+                            if (!activeRow) throw new Error('Cloud revision unavailable. Refresh and retry.');
+                            const next = await transitionCloudEwbStatus(
+                              activeRow,
                               'awaiting_portal_submission' as EwbStatus,
                               statusReason
                             );
-                            setActiveEwb(next);
+                            await refreshCloud(); setActiveEwb(next);
                             toast.success('Updated status.');
                           } catch (err) {
                             toast.error(err instanceof Error ? err.message : 'Status update failed.');
@@ -942,7 +943,7 @@ export function EwayBillCentreView() {
                         onClick={async () => {
                           try {
                             const next = await transitionEwbStatus(activeEwb.id!, 'cancelled', statusReason);
-                            setActiveEwb(next);
+                            await refreshCloud(); setActiveEwb(next);
                             toast.success('Marked cancelled.');
                           } catch (err) {
                             toast.error(err instanceof Error ? err.message : 'Cancellation failed.');
