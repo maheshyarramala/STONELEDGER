@@ -248,7 +248,7 @@ export function CloudFinanceReconciliation() {
               ))}
             </div>
           )}
-          <p className="text-xs text-muted-foreground">Checks compare invoice allocations and finalized invoice balances, plus transporter payout and advance allocation rows against Lorry Hire voucher and advance balances. Drafts, cancelled documents, and reversed transactions are excluded. This is a diagnostic report; it does not alter accounting records.</p>
+          <p className="text-xs text-muted-foreground">Checks compare invoice allocations and finalized invoice balances, customer and supplier advance allocations against their source balances and invoice parties, plus transporter payout and advance allocation rows against Lorry Hire voucher and advance balances. Drafts, cancelled documents, and reversed transactions are excluded; reversed rows are checked for reversal audit details. This is a diagnostic report; it does not alter accounting records.</p>
         </CardContent>
       </Card>
 
