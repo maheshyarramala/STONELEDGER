@@ -1,11 +1,8 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { AlertTriangle, Edit3, Plus, Power, Search, RefreshCw } from 'lucide-react';
-import { db, createUid } from '@/src/db/database';
+import { createUid } from '@/src/db/database';
 import { INDIAN_STATES } from '@/src/db/indianStates';
-import {
-} from '@/src/db/transport';
 import { listAllCloudRecords, saveCloudRecord } from '@/src/lib/cloudData';
 import type { Driver, LorryHireRecord, Transporter, Trip, Vehicle } from '@/src/db/types';
 import { formatDateIN, formatINR } from '@/src/lib/format';
@@ -33,7 +30,7 @@ import {
 } from '@/src/components/ui/table';
 import { Textarea } from '@/src/components/ui/textarea';
 
-type FleetCollection = 'transporters' | 'vehicles' | 'drivers';
+type FleetCollection = 'transporters' | 'vehicles' | 'drivers' | 'trips' | 'lorryHires';
 
 function useCloudFleetRecords<T extends { uid: string }>(table: FleetCollection) {
   const [records, setRecords] = React.useState<T[]>([]);
@@ -100,20 +97,14 @@ export function TransportersPanel() {
 
   const fleet = useCloudFleetRecords<Transporter>('transporters');
   const transporters = fleet.records;
-  const historyTrips = useLiveQuery(
-    async (): Promise<Trip[]> =>
-      historyTarget
-        ? db.trips.where('transporterUid').equals(historyTarget.uid).toArray()
-        : [],
-    [historyTarget?.uid]
-  ) ?? [];
-  const historyLorryHires = useLiveQuery(
-    async (): Promise<LorryHireRecord[]> =>
-      historyTarget
-        ? db.lorryHires.where('transporterUid').equals(historyTarget.uid).toArray()
-        : [],
-    [historyTarget?.uid]
-  ) ?? [];
+  const tripFleet = useCloudFleetRecords<Trip>('trips');
+  const lorryHireFleet = useCloudFleetRecords<LorryHireRecord>('lorryHires');
+  const historyTrips = historyTarget
+    ? tripFleet.records.filter((trip) => trip.transporterUid === historyTarget.uid)
+    : [];
+  const historyLorryHires = historyTarget
+    ? lorryHireFleet.records.filter((hire) => hire.transporterUid === historyTarget.uid)
+    : [];
 
   const openCreate = () => {
     setEditing(null);
