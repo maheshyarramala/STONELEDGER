@@ -1,4 +1,4 @@
-import type { AdvanceRecord, AuditLogEntry, BusinessProfile, BusinessSnapshot, Customer, DocumentSequence, DocumentSequenceHistoryEntry, DocumentSequenceType, ExpenseRecord, LorryHireRecord, PaymentAllocationEntry, PaymentAllocationRecord, PaymentEventRecord, PaymentMode, PaymentPartyType, PaymentRecord, PaymentRecordType, PurchaseInvoice, ReceiptRecord, SalesInvoice, Supplier, Transporter } from "../db/types";
+import type { AdvanceAllocationRecord, AdvanceRecord, AuditLogEntry, BusinessProfile, BusinessSnapshot, Customer, DocumentSequence, DocumentSequenceHistoryEntry, DocumentSequenceType, ExpenseRecord, LorryHireRecord, OpeningBalanceRecord, PaymentAllocationEntry, PaymentAllocationRecord, PaymentEventRecord, PaymentMode, PaymentPartyType, PaymentRecord, PaymentRecordType, PurchaseInvoice, ReceiptRecord, SalesInvoice, Supplier, Transporter } from "../db/types";
 import { amountToWordsINR } from "../lib/gst/amountInWords";
 import { formatDocumentNumber, getFinancialYear, roundCurrency } from "./format";
 import { validatePaymentAllocation, isFinalizedPurchaseInvoice, isFinalizedSalesInvoice } from "./finance";
@@ -206,4 +206,104 @@ export async function reverseCloudPayment(paymentUid:string,reason:string):Promi
  const ev:PaymentEventRecord={uid:uid("pevt"),createdAt:now,updatedAt:now,paymentUid,paymentRefNumber:p.referenceNumber,eventType:"reversed",summary:"Reversed "+p.referenceNumber,amount:p.amount,details:reason.trim(),actor:"StoneLedger"};ops.push({action:"create",table:"paymentEvents",uid:ev.uid,expectedRevision:0,record:ev as any});
  const al=audit(paymentUid,"payment","cancel","Reversed payment "+p.referenceNumber+": "+reason.trim()+".");ops.push({action:"create",table:"auditLogs",uid:al.uid,expectedRevision:0,record:al as any});
  await applyCloudBatch(ops);return updated;
+}
+
+
+export interface ApplyCloudAdvanceInput {
+ advanceUid:string;
+ targetType:"sales_invoice"|"purchase_invoice"|"lorry_hire"|"expense";
+ targetUid:string;
+ allocatedAmount:number;
+ allocationDate:string;
+ notes?:string;
+}
+
+export async function applyCloudAdvanceToTarget(input:ApplyCloudAdvanceInput):Promise<AdvanceAllocationRecord>{
+ if(input.targetType!=="sales_invoice"&&input.targetType!=="purchase_invoice")throw new Error("Advance adjustments are currently available only against cloud-backed sales and purchase invoices.");
+ const amount=roundCurrency(input.allocatedAmount);if(!Number.isFinite(amount)||amount<=0)throw new Error("Advance adjustment amount must be greater than zero.");
+ const [advances,advanceAllocations,sales,purchases]=await Promise.all([
+  listAllCloudRecords<AdvanceRecord>("advances"),listAllCloudRecords<AdvanceAllocationRecord>("advanceAllocations"),
+  listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices")
+ ]);
+ const ar=advances.find(x=>x.uid===input.advanceUid);if(!ar)throw new Error("Advance record not found in the central database.");
+ const adv=ar.record;if(adv.status==="reversed"||adv.status==="cancelled")throw new Error("This advance is reversed or cancelled.");
+ if(adv.availableBalance<amount-.01)throw new Error("Adjustment exceeds the available advance balance.");
+ const table=input.targetType==="sales_invoice"?sales:purchases;
+ const tr=table.find(x=>x.uid===input.targetUid);if(!tr)throw new Error("Target invoice not found in the central database.");
+ const target=tr.record as any;
+ if(input.targetType==="sales_invoice"?!isFinalizedSalesInvoice(target):!isFinalizedPurchaseInvoice(target))throw new Error("Only finalized invoices can receive an advance adjustment.");
+ const expectedParty=input.targetType==="sales_invoice"?target.customerUid:target.supplierUid;
+ if(expectedParty&&expectedParty!==adv.partyUid)throw new Error("The selected invoice does not belong to the advance party.");
+ const outstanding=roundCurrency(target.balanceDue??Math.max(0,target.totalAmount-(input.targetType==="sales_invoice"?(target.receivedAmount??0):(target.paidAmount??0))));
+ if(amount>outstanding+.01)throw new Error("Advance adjustment exceeds the invoice outstanding balance.");
+ const now=new Date().toISOString(),allocation:AdvanceAllocationRecord={uid:uid("aalloc"),createdAt:now,updatedAt:now,advanceUid:adv.uid,advanceNumber:adv.advanceNumber,partyType:adv.partyType,partyUid:adv.partyUid,targetType:input.targetType,targetUid:tr.uid,targetNumber:target.invoiceNumber,allocatedAmount:amount,allocationDate:input.allocationDate,status:"active",notes:input.notes?.trim()};
+ const nextAdjusted=roundCurrency(adv.adjustedAmount+amount),nextAvailable=roundCurrency(Math.max(0,adv.originalAmount-nextAdjusted));
+ const updatedAdvance:AdvanceRecord={...adv,adjustedAmount:nextAdjusted,availableBalance:nextAvailable,status:nextAvailable<=.01?"fully_adjusted":"partially_adjusted",updatedAt:now};
+ const ops:CloudBatchOperation[]=[
+  {action:"create",table:"advanceAllocations",uid:allocation.uid,expectedRevision:0,record:allocation as any},
+  {action:"update",table:"advances",uid:ar.uid,expectedRevision:ar.revision,record:updatedAdvance as any},
+  {action:"update",table:input.targetType==="sales_invoice"?"salesInvoices":"purchaseInvoices",uid:tr.uid,expectedRevision:tr.revision,record:targetUpdate(input.targetType,tr,amount,now) as any}
+ ];
+ const al=audit(adv.uid,"advance","update","Adjusted ₹"+amount.toFixed(2)+" from "+adv.advanceNumber+" against "+target.invoiceNumber+".");
+ ops.push({action:"create",table:"auditLogs",uid:al.uid,expectedRevision:0,record:al as any});
+ await applyCloudBatch(ops);return allocation;
+}
+
+export async function reverseCloudAdvanceAllocation(allocationUid:string,reason:string):Promise<void>{
+ if(reason.trim().length<5)throw new Error("Provide a reversal reason (minimum 5 characters).");
+ const [allocations,advances,sales,purchases]=await Promise.all([
+  listAllCloudRecords<AdvanceAllocationRecord>("advanceAllocations"),listAllCloudRecords<AdvanceRecord>("advances"),
+  listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices")
+ ]);
+ const row=allocations.find(x=>x.uid===allocationUid);if(!row)throw new Error("Advance allocation not found.");
+ const allocation=row.record;if(allocation.status==="reversed")throw new Error("This advance allocation is already reversed.");
+ if(allocation.targetType!=="sales_invoice"&&allocation.targetType!=="purchase_invoice")throw new Error("This allocation targets a module that is not yet cloud-backed; reversal is blocked.");
+ const ar=advances.find(x=>x.uid===allocation.advanceUid);if(!ar)throw new Error("Parent advance not found.");
+ const table=allocation.targetType==="sales_invoice"?sales:purchases,tr=table.find(x=>x.uid===allocation.targetUid);if(!tr)throw new Error("Allocated invoice not found.");
+ const adv=ar.record;if(adv.status==="reversed"||adv.status==="cancelled")throw new Error("Cannot reverse an allocation on a reversed or cancelled advance.");
+ const now=new Date().toISOString(),nextAdjusted=roundCurrency(Math.max(0,adv.adjustedAmount-allocation.allocatedAmount)),nextAvailable=roundCurrency(Math.max(0,adv.originalAmount-nextAdjusted));
+ const updatedAllocation:AdvanceAllocationRecord={...allocation,status:"reversed",reversedAt:now,reversalReason:reason.trim(),updatedAt:now};
+ const updatedAdvance:AdvanceRecord={...adv,adjustedAmount:nextAdjusted,availableBalance:nextAvailable,status:nextAdjusted<=.01?"open":"partially_adjusted",updatedAt:now};
+ const ops:CloudBatchOperation[]=[
+  {action:"update",table:"advanceAllocations",uid:row.uid,expectedRevision:row.revision,record:updatedAllocation as any},
+  {action:"update",table:"advances",uid:ar.uid,expectedRevision:ar.revision,record:updatedAdvance as any},
+  {action:"update",table:allocation.targetType==="sales_invoice"?"salesInvoices":"purchaseInvoices",uid:tr.uid,expectedRevision:tr.revision,record:targetUpdate(allocation.targetType,tr,-allocation.allocatedAmount,now) as any}
+ ];
+ const al=audit(adv.uid,"advance","cancel","Reversed advance adjustment ₹"+allocation.allocatedAmount.toFixed(2)+" on "+allocation.targetNumber+": "+reason.trim()+".");
+ ops.push({action:"create",table:"auditLogs",uid:al.uid,expectedRevision:0,record:al as any});
+ await applyCloudBatch(ops);
+}
+
+export interface SaveCloudOpeningBalanceInput {
+ financialYear:string;accountType:OpeningBalanceRecord["accountType"];partyUid?:string;accountLabel:string;
+ effectiveDate:string;amount:number;balanceType:"dr"|"cr";sourceDescription:string;confirmedByUser:boolean;notes?:string;
+}
+export async function saveCloudOpeningBalance(input:SaveCloudOpeningBalanceInput):Promise<OpeningBalanceRecord>{
+ if(!input.confirmedByUser)throw new Error("Please explicitly confirm this opening balance entry before saving.");
+ const amount=roundCurrency(input.amount);if(!Number.isFinite(amount)||amount<=0)throw new Error("Opening balance amount must be greater than zero.");
+ if(!input.sourceDescription.trim())throw new Error("Source description is required for every opening balance.");
+ if(!input.accountLabel.trim())throw new Error("Account label is required.");
+ const baseKey=input.financialYear+"::"+input.accountType+"::"+(input.partyUid||input.accountLabel.trim().toLowerCase());
+ const rows=await listAllCloudRecords<OpeningBalanceRecord>("openingBalances");
+ const existing=rows.find(x=>x.record.uniqueKey===baseKey&&x.record.status==="active");
+ if(existing)throw new Error("An active opening balance already exists for "+existing.record.accountLabel+" in FY "+input.financialYear+". Reverse it first before entering a replacement.");
+ const now=new Date().toISOString(),record:OpeningBalanceRecord={uid:uid("ob"),createdAt:now,updatedAt:now,uniqueKey:rows.some(x=>x.record.uniqueKey===baseKey)?baseKey+"::"+uid("rev"):baseKey,financialYear:input.financialYear,accountType:input.accountType,partyUid:input.partyUid,accountLabel:input.accountLabel.trim(),effectiveDate:input.effectiveDate,amount,balanceType:input.balanceType,sourceDescription:input.sourceDescription.trim(),confirmedByUser:true,status:"active",notes:(input.notes??"").trim()};
+ const al=audit(record.uid,"openingBalance","create","Recorded opening balance for "+record.accountLabel+" ("+record.financialYear+"): ₹"+amount.toFixed(2)+" "+record.balanceType.toUpperCase()+".");
+ await applyCloudBatch([
+  {action:"create",table:"openingBalances",uid:record.uid,expectedRevision:0,record:record as any},
+  {action:"create",table:"auditLogs",uid:al.uid,expectedRevision:0,record:al as any}
+ ]);
+ return record;
+}
+export async function reverseCloudOpeningBalance(openingBalanceUid:string,reason:string):Promise<void>{
+ if(reason.trim().length<5)throw new Error("Provide a reversal reason (minimum 5 characters).");
+ const rows=await listAllCloudRecords<OpeningBalanceRecord>("openingBalances"),row=rows.find(x=>x.uid===openingBalanceUid);
+ if(!row)throw new Error("Opening balance not found.");
+ if(row.record.status==="reversed")throw new Error("Opening balance is already reversed.");
+ const now=new Date().toISOString(),updated:OpeningBalanceRecord={...row.record,status:"reversed",reversalReason:reason.trim(),reversedAt:now,updatedAt:now};
+ const al=audit(row.uid,"openingBalance","cancel","Reversed opening balance for "+row.record.accountLabel+": "+reason.trim()+".");
+ await applyCloudBatch([
+  {action:"update",table:"openingBalances",uid:row.uid,expectedRevision:row.revision,record:updated as any},
+  {action:"create",table:"auditLogs",uid:al.uid,expectedRevision:0,record:al as any}
+ ]);
 }
