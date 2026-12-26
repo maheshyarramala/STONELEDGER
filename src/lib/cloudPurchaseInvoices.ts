@@ -16,8 +16,6 @@ import type {
   Supplier,
 } from "../db/types";
 import type { GstLineInput } from "./gst";
-import { buildPartySnapshotFromSupplier } from "../db/invoices";
-import { createBusinessSnapshot } from "../db/masters";
 import {
   calculateGstDocument,
   detectPurchaseOrderMismatches,
@@ -57,6 +55,33 @@ const PURCHASE_INVOICE_DEFAULT = {
   includeFY: true,
   separator: "/",
 };
+
+function snapshotBusiness(profile: BusinessProfile): BusinessSnapshot {
+  return {
+    legalName: profile.legalName,
+    tradeName: profile.tradeName || profile.legalName,
+    gstin: profile.gstin,
+    pan: profile.pan,
+    address: { ...profile.address },
+    mobile: profile.mobile,
+    email: profile.email,
+    bankDetails: { ...profile.bankDetails },
+    logoDataUrl: profile.logoDataUrl,
+    authorizedSignatory: profile.authorizedSignatory,
+  };
+}
+
+function snapshotSupplier(supplier: Supplier) {
+  return {
+    uid: supplier.uid,
+    legalName: supplier.legalName || supplier.factoryName,
+    tradeName: supplier.factoryName,
+    gstin: supplier.gstin,
+    address: { ...supplier.address },
+    mobile: supplier.phone,
+    email: supplier.email,
+  };
+}
 
 function uid(prefix: string): string {
   return prefix + "_" + crypto.randomUUID().replace(/-/g, "");
@@ -205,9 +230,9 @@ export async function saveCloudPurchaseInvoiceDraft(
   const paymentTermsDays = input.paymentTermsDays ?? po?.paymentTermsDays ?? supplier.paymentTermsDays ?? 0;
   const dueDate = input.dueDate || addDaysISO(input.invoiceDate, paymentTermsDays);
   const businessSnapshot: BusinessSnapshot | undefined = businessProfile
-    ? createBusinessSnapshot(businessProfile)
+    ? snapshotBusiness(businessProfile)
     : undefined;
-  const supplierSnapshot = buildPartySnapshotFromSupplier(supplier);
+  const supplierSnapshot = snapshotSupplier(supplier);
   const now = new Date().toISOString();
 
   if (current) {
