@@ -90,20 +90,62 @@ export function reconcileCloudInvoices(input: {
     }
   }
 
-  const activeAdvances = new Map(input.advances.filter((advance) => advance.status !== "reversed" && advance.status !== "cancelled").map((advance) => [advance.uid, advance]));
+  const activeAdvances = new Map(input.advances.map((advance) => [advance.uid, advance]));
+  const advanceRowsByUid = new Map<string, AdvanceAllocationRecord[]>();
+  const advanceTargetGroups = new Map<string, AdvanceAllocationRecord[]>();
   for (const allocation of input.advanceAllocations) {
-    if (allocation.status === "reversed") continue;
-    const advance = activeAdvances.get(allocation.advanceUid);
-    const target = invoices.get(allocation.targetUid);
-    if (!advance || !target || target.type !== allocation.targetType) {
-      issues.push({ id: "advance-orphan:" + allocation.uid, severity: "error", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.advanceNumber, amount: money(allocation.allocatedAmount), message: "Advance adjustment points to a missing, cancelled, or incompatible invoice." });
+    if (allocation.status === "reversed") {
+      if (!allocation.reversedAt || !allocation.reversalReason?.trim()) issues.push({ id: "advance-allocation-reversal-audit:" + allocation.uid, severity: "warning", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.advanceNumber, amount: money(allocation.allocatedAmount), message: "Reversed advance allocation is missing its reversal timestamp or reason." });
       continue;
     }
-    const expectedParty = target.type === "sales_invoice" ? "customer" : "supplier";
-    if (advance.partyType !== expectedParty || advance.partyUid !== target.partyUid || allocation.partyUid !== target.partyUid) {
-      issues.push({ id: "advance-party:" + allocation.uid, severity: "error", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.advanceNumber, amount: money(allocation.allocatedAmount), message: "Advance party does not match the invoice party." });
+    const advance = activeAdvances.get(allocation.advanceUid);
+    if (!advance || advance.status === "reversed" || advance.status === "cancelled") {
+      issues.push({ id: "advance-source:" + allocation.uid, severity: "error", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.advanceNumber, amount: money(allocation.allocatedAmount), message: !advance ? "Active advance allocation references a missing advance." : "Active advance allocation remains linked to a reversed or cancelled advance." });
+      continue;
     }
-    add(target.uid, money(allocation.allocatedAmount));
+    if (!Number.isFinite(Number(allocation.allocatedAmount)) || Number(allocation.allocatedAmount) <= 0) {
+      issues.push({ id: "advance-allocation-amount:" + allocation.uid, severity: "error", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.advanceNumber, amount: money(allocation.allocatedAmount), message: "Active advance allocation must have a finite positive amount." });
+      continue;
+    }
+    if (advance.partyType !== allocation.partyType || advance.partyUid !== allocation.partyUid || advance.advanceNumber !== allocation.advanceNumber) {
+      issues.push({ id: "advance-allocation-source-party:" + allocation.uid, severity: "error", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.advanceNumber, amount: money(allocation.allocatedAmount), message: "Advance allocation party or reference does not match its parent advance." });
+    }
+    advanceRowsByUid.set(advance.uid, [...(advanceRowsByUid.get(advance.uid) ?? []), allocation]);
+    const duplicateKey = advance.uid + ":" + allocation.targetType + ":" + allocation.targetUid;
+    advanceTargetGroups.set(duplicateKey, [...(advanceTargetGroups.get(duplicateKey) ?? []), allocation]);
+    if (allocation.targetType === "sales_invoice" || allocation.targetType === "purchase_invoice") {
+      const target = invoices.get(allocation.targetUid);
+      if (!target || target.type !== allocation.targetType) {
+        issues.push({ id: "advance-target:" + allocation.uid, severity: "error", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.advanceNumber, amount: money(allocation.allocatedAmount), message: "Advance allocation references a missing, cancelled or incompatible invoice." });
+        continue;
+      }
+      const expectedParty = target.type === "sales_invoice" ? "customer" : "supplier";
+      const expectedDirection = target.type === "sales_invoice" ? "received" : "paid";
+      if (advance.partyType !== expectedParty || advance.direction !== expectedDirection || advance.partyUid !== target.partyUid || allocation.partyType !== expectedParty || allocation.partyUid !== target.partyUid) {
+        issues.push({ id: "advance-party:" + allocation.uid, severity: "error", documentType: "payment", documentUid: allocation.uid, documentNumber: allocation.advanceNumber, amount: money(allocation.allocatedAmount), message: "Advance type, direction or party does not match the invoice party." });
+      }
+      add(target.uid, money(allocation.allocatedAmount));
+    }
+  }
+  for (const [key, rows] of advanceTargetGroups) {
+    if (rows.length < 2) continue;
+    const first = rows[0];
+    issues.push({ id: "advance-duplicate-allocation:" + key, severity: "error", documentType: "payment", documentUid: first.uid, documentNumber: first.advanceNumber, amount: money(rows.reduce((sum, row) => sum + Number(row.allocatedAmount || 0), 0)), message: "Multiple active allocations link the same advance to the same target document." });
+  }
+  for (const advance of input.advances.filter((row) => row.partyType !== "transporter")) {
+    const rows = advanceRowsByUid.get(advance.uid) ?? [];
+    const allocated = money(rows.reduce((sum, row) => sum + Number(row.allocatedAmount || 0), 0));
+    const expectedAvailable = money(Math.max(0, advance.originalAmount - allocated));
+    if (advance.status === "reversed" || advance.status === "cancelled") {
+      if (allocated > 0.01) issues.push({ id: "advance-terminal-active-allocations:" + advance.uid, severity: "error", documentType: "payment", documentUid: advance.uid, documentNumber: advance.advanceNumber, amount: allocated, message: "Reversed or cancelled advance still has active allocation rows." });
+      continue;
+    }
+    if (!Number.isFinite(Number(advance.originalAmount)) || advance.originalAmount <= 0) issues.push({ id: "advance-original-amount:" + advance.uid, severity: "error", documentType: "payment", documentUid: advance.uid, documentNumber: advance.advanceNumber, amount: money(advance.originalAmount), message: "Advance original amount must be finite and positive." });
+    if (allocated > money(advance.originalAmount) + 0.01) issues.push({ id: "advance-overallocated:" + advance.uid, severity: "error", documentType: "payment", documentUid: advance.uid, documentNumber: advance.advanceNumber, amount: money(allocated - advance.originalAmount), message: "Active allocations exceed the advance original amount." });
+    const drift = Math.max(Math.abs(money(advance.adjustedAmount) - allocated), Math.abs(money(advance.availableBalance) - expectedAvailable));
+    if (drift > 0.01) issues.push({ id: "advance-balance-drift:" + advance.uid, severity: "warning", documentType: "payment", documentUid: advance.uid, documentNumber: advance.advanceNumber, amount: money(drift), message: "Advance adjusted and available balances do not match its active allocation rows." });
+    const expectedStatus = expectedAvailable <= 0.01 ? "fully_adjusted" : allocated > 0.01 ? "partially_adjusted" : "open";
+    if (advance.status !== expectedStatus) issues.push({ id: "advance-status-drift:" + advance.uid, severity: "warning", documentType: "payment", documentUid: advance.uid, documentNumber: advance.advanceNumber, amount: money(expectedAvailable), message: "Advance status does not match its active allocation balance." });
   }
 
   if (input.paymentAllocations) {
