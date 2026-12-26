@@ -1,13 +1,12 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { FileText, Plus } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
-import { saveLorryHire } from '@/src/db/transport';
-import type { FreightCalculationMethod, LorryHireRecord } from '@/src/db/types';
+import type { FreightCalculationMethod, LorryHireRecord, Trip, Transporter, Vehicle, Driver, BusinessProfile } from '@/src/db/types';
 import { formatDateIN, formatINR, getTodayISO } from '@/src/lib/format';
 import { calculateFreightBreakdown } from '@/src/lib/transport';
+import { loadCloudLorryHires, saveCloudLorryHire } from '@/src/lib/cloudLorryHire';
+import { listAllCloudRecords } from '@/src/lib/cloudData';
+import { loadCloudBusinessProfile } from '@/src/lib/cloudBusinessProfile';
 import { generateLorryHireVoucherPdf } from '@/src/lib/pdf/transportPdf';
 import { OrderDocumentPreviewModal } from '@/src/components/shared/OrderDocumentPreviewModal';
 import { Button } from '@/src/components/ui/button';
@@ -65,11 +64,35 @@ export function LorryHirePanel() {
   const [gstRate, setGstRate] = React.useState('');
   const [notes, setNotes] = React.useState('');
 
-  const vouchers = useLiveQuery(() => db.lorryHires.toArray(), []) ?? [];
-  const trips = useLiveQuery(() => db.trips.toArray(), []) ?? [];
-  const transporters = useLiveQuery(() => db.transporters.toArray(), []) ?? [];
-  const vehicles = useLiveQuery(() => db.vehicles.toArray(), []) ?? [];
-  const drivers = useLiveQuery(() => db.drivers.toArray(), []) ?? [];
+  const [vouchers, setVouchers] = React.useState<LorryHireRecord[]>([]);
+  const [trips, setTrips] = React.useState<Trip[]>([]);
+  const [transporters, setTransporters] = React.useState<Transporter[]>([]);
+  const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
+  const [drivers, setDrivers] = React.useState<Driver[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const refresh = React.useCallback(async () => {
+    setLoading(true);
+    try {
+      const [hireRows, tripRows, transporterRows, vehicleRows, driverRows] = await Promise.all([
+        loadCloudLorryHires(), listAllCloudRecords<Trip>('trips'), listAllCloudRecords<Transporter>('transporters'),
+        listAllCloudRecords<Vehicle>('vehicles'), listAllCloudRecords<Driver>('drivers'),
+      ]);
+      setVouchers(hireRows.map((row) => row.record));
+      setTrips(tripRows.map((row) => row.record));
+      setTransporters(transporterRows.map((row) => row.record));
+      setVehicles(vehicleRows.map((row) => row.record));
+      setDrivers(driverRows.map((row) => row.record));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to load cloud Lorry Hire records.');
+    } finally { setLoading(false); }
+  }, []);
+  React.useEffect(() => { void refresh(); }, [refresh]);
+  React.useEffect(() => {
+    const onFocus = () => { if (document.visibilityState === 'visible') void refresh(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => { window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onFocus); };
+  }, [refresh]);
 
   const liveCalc = calculateFreightBreakdown({
     method,
@@ -133,7 +156,7 @@ export function LorryHirePanel() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await saveLorryHire({
+      await saveCloudLorryHire({
         id: editing?.id,
         hireDate,
         tripUid: tripUid || undefined,
@@ -159,8 +182,9 @@ export function LorryHirePanel() {
         freightGstRatePercent: gstApplicable && gstRate.trim() !== '' ? Number(gstRate) : null,
         notes,
       });
-      toast.success(editing ? 'Lorry hire voucher updated.' : 'Lorry hire voucher created & synced to trip.');
+      toast.success('Lorry hire voucher created in the cloud.');
       setModalOpen(false);
+      await refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save lorry hire.');
     }
@@ -168,7 +192,9 @@ export function LorryHirePanel() {
 
   const openPdf = async (lh: LorryHireRecord) => {
     try {
-      const biz = await getActiveBusinessProfile(db);
+      const fy = lh.financialYear;
+      const profile = await loadCloudBusinessProfile(fy);
+      const biz = profile.profiles.find((row) => row.record.isActive)?.record;
       const bytes = await generateLorryHireVoucherPdf(lh, biz);
       setPreviewTitle(`Lorry Hire Voucher — ${lh.voucherNumber}`);
       setPreviewFile(`${lh.voucherNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
@@ -210,7 +236,7 @@ export function LorryHirePanel() {
             {vouchers.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
-                  No lorry hire vouchers recorded yet.
+                  {loading ? 'Loading cloud vouchers…' : 'No lorry hire vouchers recorded yet.'}
                 </TableCell>
               </TableRow>
             ) : (
