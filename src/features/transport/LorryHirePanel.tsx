@@ -4,7 +4,7 @@ import { FileText, Plus } from 'lucide-react';
 import type { FreightCalculationMethod, LorryHireRecord, Trip, Transporter, Vehicle, Driver } from '@/src/db/types';
 import { formatDateIN, formatINR, getTodayISO } from '@/src/lib/format';
 import { calculateFreightBreakdown } from '@/src/lib/transport';
-import { loadCloudLorryHires, saveCloudLorryHire, cancelCloudLorryHire, type CloudLorryHire } from '@/src/lib/cloudLorryHire';
+import { loadCloudLorryHires, saveCloudLorryHire, updateCloudLorryHire, cancelCloudLorryHire, type CloudLorryHire } from '@/src/lib/cloudLorryHire';
 import { listAllCloudRecords } from '@/src/lib/cloudData';
 import { loadCloudBusinessProfile } from '@/src/lib/cloudBusinessProfile';
 import { generateLorryHireVoucherPdf } from '@/src/lib/pdf/transportPdf';
@@ -34,7 +34,7 @@ import { Textarea } from '@/src/components/ui/textarea';
 
 export function LorryHirePanel() {
   const [modalOpen, setModalOpen] = React.useState(false);
-  const [editing, setEditing] = React.useState<LorryHireRecord | null>(null);
+  const [editing, setEditing] = React.useState<CloudLorryHire | null>(null);
   const [previewOpen, setPreviewOpen] = React.useState(false);
   const [previewBytes, setPreviewBytes] = React.useState<Uint8Array | null>(null);
   const [previewTitle, setPreviewTitle] = React.useState('');
@@ -153,10 +153,40 @@ export function LorryHirePanel() {
     setUnit(t.unit || 'MT');
   };
 
+  const openEdit = (row: CloudLorryHire) => {
+    const lh = row.record;
+    if (lh.status !== 'confirmed') return;
+    setEditing(row);
+    setHireDate(lh.hireDate);
+    setTripUid(lh.tripUid || '');
+    setTransporterUid(lh.transporterUid || '');
+    setVehicleUid(lh.vehicleUid || '');
+    setVehicleFallback(lh.vehicleUid ? '' : lh.vehicleNumberSnapshot);
+    setDriverUid(lh.driverUid || '');
+    setDriverFallback(lh.driverUid ? '' : lh.driverNameSnapshot || '');
+    setOrigin(lh.originLocation);
+    setDestination(lh.destinationLocation);
+    setQuantity(String(lh.quantity));
+    setUnit(lh.unit || 'MT');
+    setDistanceKm(String(lh.distanceKm || 0));
+    setMethod(lh.freightMethod);
+    setRate(String(lh.freightRate));
+    setLoadingCharges(String(lh.loadingCharges));
+    setUnloadingCharges(String(lh.unloadingCharges));
+    setWaitingCharges(String(lh.waitingCharges));
+    setOtherExpenses(String(lh.otherExpenses));
+    setAdvancePaid(String(lh.advancePaid));
+    setGstApplicable(Boolean(lh.freightGstApplicable));
+    setGstTreatment(lh.freightGstTreatment === 'rcm' || lh.freightGstTreatment === 'forward_charge' ? lh.freightGstTreatment : 'none');
+    setGstRate(lh.freightGstRatePercent == null ? '' : String(lh.freightGstRatePercent));
+    setNotes(lh.notes || '');
+    setModalOpen(true);
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await saveCloudLorryHire({
+      const payload = {
         hireDate,
         tripUid: tripUid || undefined,
         transporterUid: transporterUid || undefined,
@@ -276,7 +306,7 @@ export function LorryHirePanel() {
                         <Button type="button" variant="ghost" size="sm" onClick={() => void openPdf(lh)}>
                           <FileText className="h-3.5 w-3.5" /> Voucher PDF
                         </Button>
-                        {lh.status !== 'cancelled' && <Button type="button" variant="ghost" size="sm" onClick={() => void handleCancel(row)}>Cancel</Button>}
+                        {lh.status === 'confirmed' && <Button type="button" variant="ghost" size="sm" onClick={() => openEdit(row)}>Edit</Button>}\n                        {lh.status !== 'cancelled' && <Button type="button" variant="ghost" size="sm" onClick={() => void handleCancel(row)}>Cancel</Button>}
                       </div>
                     </TableCell>
                   </TableRow>
