@@ -574,7 +574,12 @@ export function buildCustomerLedger(params: {
 
   // Explicit opening balances only (never invented)
   const partyOBs = params.openingBalances.filter(
-    (ob) => ob.accountType === 'customer' && ob.partyUid === customer.uid && ob.status === 'active'
+    (ob) =>
+      ob.accountType === 'customer' &&
+      ob.partyUid === customer.uid &&
+      ob.status === 'active' &&
+      (!params.financialYear || params.financialYear === 'all' || ob.financialYear === params.financialYear) &&
+      (!params.dateTo || ob.effectiveDate <= params.dateTo)
   );
   for (const ob of partyOBs) {
     rawEntries.push({
@@ -808,7 +813,12 @@ export function buildSupplierLedger(params: {
   const rawEntries: Array<Omit<LedgerEntry, 'runningBalance' | 'balanceSide'>> = [];
 
   const partyOBs = params.openingBalances.filter(
-    (ob) => ob.accountType === 'supplier' && ob.partyUid === supplier.uid && ob.status === 'active'
+    (ob) =>
+      ob.accountType === 'supplier' &&
+      ob.partyUid === supplier.uid &&
+      ob.status === 'active' &&
+      (!params.financialYear || params.financialYear === 'all' || ob.financialYear === params.financialYear) &&
+      (!params.dateTo || ob.effectiveDate <= params.dateTo)
   );
   for (const ob of partyOBs) {
     rawEntries.push({
