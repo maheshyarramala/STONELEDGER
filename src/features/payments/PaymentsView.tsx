@@ -82,6 +82,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
   const [statementTransporterUid, setStatementTransporterUid] = React.useState<string | null>(null);
   const [statementFrom, setStatementFrom] = React.useState('');
   const [statementTo, setStatementTo] = React.useState('');
+  const [statementFY, setStatementFY] = React.useState(settings.activeFinancialYear);
 
   // Record Payment Dialog
   const [payOpen, setPayOpen] = React.useState(false);
@@ -544,11 +545,12 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     if (!data || !statementTransporterUid) return null;
     const uid = statementTransporterUid;
     const inRange = (date: string) => (!statementFrom || date >= statementFrom) && (!statementTo || date <= statementTo);
-    const hires = data.lorryHires.filter((h) => h.transporterUid === uid && h.status === 'confirmed').sort((a,b) => a.hireDate.localeCompare(b.hireDate));
-    const payments = data.payments.filter((p) => p.partyType === 'transporter' && p.partyUid === uid && p.paymentType === 'transporter_payment' && p.status !== 'reversed' && p.status !== 'cancelled').sort((a,b) => a.paymentDate.localeCompare(b.paymentDate));
-    const advances = data.advances.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.status !== 'reversed' && a.status !== 'cancelled').sort((a,b) => a.advanceDate.localeCompare(b.advanceDate));
+    const inFY = (fy: string) => statementFY === 'all' || fy === statementFY;
+    const hires = data.lorryHires.filter((h) => h.transporterUid === uid && h.status === 'confirmed' && inFY(h.financialYear)).sort((a,b) => a.hireDate.localeCompare(b.hireDate));
+    const payments = data.payments.filter((p) => p.partyType === 'transporter' && p.partyUid === uid && p.paymentType === 'transporter_payment' && p.status !== 'reversed' && p.status !== 'cancelled' && inFY(p.financialYear)).sort((a,b) => a.paymentDate.localeCompare(b.paymentDate));
+    const advances = data.advances.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.status !== 'reversed' && a.status !== 'cancelled' && inFY(a.financialYear)).sort((a,b) => a.advanceDate.localeCompare(b.advanceDate));
     const adjustments = data.advanceAllocations.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.targetType === 'lorry_hire').sort((a,b) => a.allocationDate.localeCompare(b.allocationDate));
-    const openingBalances = data.openingBalances.filter((o) => o.accountType === 'transporter' && o.partyUid === uid && o.status === 'active').sort((a,b) => a.effectiveDate.localeCompare(b.effectiveDate));
+    const openingBalances = data.openingBalances.filter((o) => o.accountType === 'transporter' && o.partyUid === uid && o.status === 'active' && inFY(o.financialYear)).sort((a,b) => a.effectiveDate.localeCompare(b.effectiveDate));
     const allEntries: Array<{date:string;type:string;reference:string;description:string;debit:number;credit:number;status:string}> = [];
     for (const o of openingBalances) allEntries.push({date:o.effectiveDate,type:'Opening Balance',reference:o.financialYear,description:o.sourceDescription,debit:o.balanceType==='dr'?o.amount:0,credit:o.balanceType==='cr'?o.amount:0,status:'active'});
     for (const h of hires) allEntries.push({date:h.hireDate,type:'Lorry Hire',reference:h.voucherNumber,description:h.vehicleNumberSnapshot+' · '+h.originLocation+' to '+h.destinationLocation,debit:h.grandTotalPayable??h.totalPayableBeforeTax,credit:0,status:h.paymentStatus});
@@ -564,7 +566,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     const openingBalance=entries.filter(e=>statementFrom&&e.date<statementFrom).reduce((v,e)=>v+e.debit-e.credit,0);
     const closingBalance=filteredEntries.length?filteredEntries[filteredEntries.length-1].runningBalance:openingBalance;
     return {hires:hires.filter(h=>inRange(h.hireDate)),payments:payments.filter(p=>inRange(p.paymentDate)),advances:advances.filter(a=>inRange(a.advanceDate)),adjustments:adjustments.filter(a=>inRange(a.allocationDate)),openingBalances:openingBalances.filter(o=>inRange(o.effectiveDate)),entries:filteredEntries,openingBalance:roundCurrency(openingBalance),closingBalance:roundCurrency(closingBalance),allEntries};
-  }, [data, statementTransporterUid, statementFrom, statementTo]);
+  }, [data, statementTransporterUid, statementFrom, statementTo, statementFY]);
   const exportTransporterStatement = () => {
     if (!statementTransporter || !transporterStatement) return;
     const rows: string[][] = [['Date','Entry Type','Reference','Description','Debit (INR)','Credit (INR)','Running Balance (INR)','Status']];
@@ -1440,10 +1442,11 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
         <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
           <DialogHeader><DialogTitle>{statementTransporter?.transporterName ?? 'Transporter'} — Account Statement</DialogTitle><DialogDescription>Central cloud records. Voucher balances, payouts, advances and opening balances are listed separately to prevent double-counting.</DialogDescription></DialogHeader>
           {transporterStatement && statementTransporter && <div className="space-y-4">
-            <div className="grid gap-3 rounded-md border p-3 sm:grid-cols-3">
+            <div className="grid gap-3 rounded-md border p-3 sm:grid-cols-4">
+              <div className="space-y-1"><Label htmlFor="transporter-statement-fy">Financial year</Label><SelectNative id="transporter-statement-fy" value={statementFY} onChange={(e)=>setStatementFY(e.target.value)}><option value="all">All financial years</option>{Array.from(new Set([settings.activeFinancialYear,...(data?.lorryHires.map(x=>x.financialYear)??[]),...(data?.payments.map(x=>x.financialYear)??[]),...(data?.advances.map(x=>x.financialYear)??[]),...(data?.openingBalances.map(x=>x.financialYear)??[])])).sort().map(fy=><option key={fy} value={fy}>{fy}</option>)}</SelectNative></div>
               <div className="space-y-1"><Label htmlFor="transporter-statement-from">From date</Label><Input id="transporter-statement-from" type="date" value={statementFrom} max={statementTo || undefined} onChange={(e)=>setStatementFrom(e.target.value)}/></div>
               <div className="space-y-1"><Label htmlFor="transporter-statement-to">To date</Label><Input id="transporter-statement-to" type="date" value={statementTo} min={statementFrom || undefined} onChange={(e)=>setStatementTo(e.target.value)}/></div>
-              <div className="flex items-end"><Button type="button" variant="ghost" size="sm" onClick={()=>{setStatementFrom('');setStatementTo('');}}>Clear date filter</Button></div>
+              <div className="flex items-end"><Button type="button" variant="ghost" size="sm" onClick={()=>{setStatementFrom('');setStatementTo('');setStatementFY(settings.activeFinancialYear);}}>Reset filters</Button></div>
             </div>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Opening Balance</p><p className="font-mono font-semibold">{formatINR(transporterStatement.openingBalance)}</p></div>
