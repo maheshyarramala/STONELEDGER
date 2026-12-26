@@ -237,6 +237,9 @@ export async function saveCloudPurchaseInvoiceDraft(
 
   if (current) {
     const existing = current.record;
+    if (financialYear !== existing.financialYear) {
+      throw new Error("Cannot change the invoice date outside financial year " + existing.financialYear + " after voucher number " + existing.invoiceNumber + " is assigned.");
+    }
     const updated: PurchaseInvoice = {
       ...existing,
       updatedAt: now,
@@ -447,6 +450,21 @@ export async function cancelCloudPurchaseInvoice(
 ): Promise<PurchaseInvoice> {
   if (!reason || reason.trim().length < 5) throw new Error("Provide a cancellation reason (minimum 5 characters).");
   if (current.record.status === "cancelled") throw new Error("Already cancelled.");
+  if (current.record.status !== "draft") {
+    const [paymentAllocs, advanceAllocs] = await Promise.all([
+      listAllCloudRecords<import("../db/types").PaymentAllocationRecord>("paymentAllocations"),
+      listAllCloudRecords<import("../db/types").AdvanceAllocationRecord>("advanceAllocations"),
+    ]);
+    if ((current.record.paidAmount ?? 0) > 0.01) {
+      throw new Error("Cannot cancel a Purchase Invoice with recorded payments. Reverse allocated payments/advances first.");
+    }
+    if (paymentAllocs.some((x) => x.record.status === "active" && x.record.targetType === "purchase_invoice" && x.record.targetUid === current.record.uid)) {
+      throw new Error("Cannot cancel a Purchase Invoice with active payment allocations. Reverse or reallocate payments first.");
+    }
+    if (advanceAllocs.some((x) => x.record.status === "active" && x.record.targetType === "purchase_invoice" && x.record.targetUid === current.record.uid)) {
+      throw new Error("Cannot cancel a Purchase Invoice with active advance allocations. Reverse advance adjustments first.");
+    }
+  }
   const now = new Date().toISOString();
   const updated: PurchaseInvoice = {
     ...current.record,

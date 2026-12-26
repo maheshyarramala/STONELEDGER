@@ -1336,6 +1336,10 @@ export function computeFinancialReport(input: FinancialReportInput): FinancialRe
   let noteAdjIgst = 0;
   let resaleRevenue = 0;
   let btstRevenue = 0;
+  let resaleCnTaxable = 0;
+  let resaleDnTaxable = 0;
+  let btstCnTaxable = 0;
+  let btstDnTaxable = 0;
   let totalFinalizedInvGross = 0;
   let totalFinalizedInvCollected = 0;
 
@@ -1426,6 +1430,11 @@ export function computeFinancialReport(input: FinancialReportInput): FinancialRe
         noteAdjCgst = roundCurrency(noteAdjCgst - inv.cgstTotal);
         noteAdjSgst = roundCurrency(noteAdjSgst - inv.sgstTotal);
         noteAdjIgst = roundCurrency(noteAdjIgst - inv.igstTotal);
+        if (inv.transactionModel === 'bill_to_ship_to') {
+          btstCnTaxable = roundCurrency(btstCnTaxable + inv.taxableValue);
+        } else {
+          resaleCnTaxable = roundCurrency(resaleCnTaxable + inv.taxableValue);
+        }
       } else {
         dnTaxable = roundCurrency(dnTaxable + inv.taxableValue);
         dnGst = roundCurrency(dnGst + gst);
@@ -1433,6 +1442,11 @@ export function computeFinancialReport(input: FinancialReportInput): FinancialRe
         noteAdjCgst = roundCurrency(noteAdjCgst + inv.cgstTotal);
         noteAdjSgst = roundCurrency(noteAdjSgst + inv.sgstTotal);
         noteAdjIgst = roundCurrency(noteAdjIgst + inv.igstTotal);
+        if (inv.transactionModel === 'bill_to_ship_to') {
+          btstDnTaxable = roundCurrency(btstDnTaxable + inv.taxableValue);
+        } else {
+          resaleDnTaxable = roundCurrency(resaleDnTaxable + inv.taxableValue);
+        }
       }
     }
   }
@@ -1861,10 +1875,10 @@ export function computeFinancialReport(input: FinancialReportInput): FinancialRe
       unifiedRows: unifiedFiltered,
     },
     profitAndLoss: {
-      resaleRevenueExGst: roundCurrency(resaleRevenue - cnTaxable + dnTaxable),
+      resaleRevenueExGst: roundCurrency(resaleRevenue - resaleCnTaxable + resaleDnTaxable),
       resalePurchaseCostExGst: resalePurchCost,
       commissionIncomeExGst: commissionIncome,
-      billToShipToRevenueExGst: btstRevenue,
+      billToShipToRevenueExGst: roundCurrency(btstRevenue - btstCnTaxable + btstDnTaxable),
       billToShipToCostExGst: btstPurchCost,
       freightExpensesExGst: freightTotal,
       otherExpensesExGst: otherOperatingTotal,

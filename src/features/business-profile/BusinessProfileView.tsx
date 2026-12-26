@@ -722,8 +722,8 @@ export function BusinessProfileView({ settings }: BusinessProfileViewProps) {
               <CardHeader>
                 <CardTitle>Logo &amp; Authorized Signatory</CardTitle>
                 <CardDescription>
-                  PNG, JPG, or WEBP images up to 1 MB are stored locally inside IndexedDB for
-                  offline PDF generation.
+                  PNG, JPG, or WEBP images up to 1 MB are stored in Cloudflare D1 for
+                  A4 PDF document generation.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-6">

@@ -93,8 +93,9 @@ export async function saveCloudDispatch(input: SaveCloudDispatchInput, current?:
     ops.push({ action: "create", table: "dispatches", uid: record.uid, record: { ...record }, expectedRevision: 0 });
     ops.push({ action: "create", table: "auditLogs", uid: uid("audit"), record: { ...audit("dispatch",record.uid,"create","Created Dispatch "+record.challanNumber+" ("+record.vehicleNumber+", "+record.dispatchedQuantityMT+" "+record.unit+")") }, expectedRevision: 0 });
   } else {
-    record = { ...current.record, updatedAt: now, salesInvoiceUid: inv?.uid ?? current.record.salesInvoiceUid, salesInvoiceNumber: inv?.invoiceNumber ?? current.record.salesInvoiceNumber,
-      invoiceRequirementWarning: warning, vehicleNumber: input.vehicleNumber.trim().toUpperCase(),
+    const linkedInvoiceUid = inv?.uid ?? current.record.salesInvoiceUid;
+    record = { ...current.record, updatedAt: now, salesInvoiceUid: linkedInvoiceUid, salesInvoiceNumber: inv?.invoiceNumber ?? current.record.salesInvoiceNumber,
+      invoiceRequirementWarning: linkedInvoiceUid ? "" : warning, vehicleNumber: input.vehicleNumber.trim().toUpperCase(),
       dispatchedQuantityMT: roundWeight(input.dispatchedQuantityMT), receivedQuantityMT: roundWeight(input.receivedQuantityMT ?? current.record.receivedQuantityMT),
       shortQuantityMT: roundWeight(input.shortQuantityMT ?? current.record.shortQuantityMT), rejectedQuantityMT: roundWeight(input.rejectedQuantityMT ?? current.record.rejectedQuantityMT),
       returnedQuantityMT: roundWeight(input.returnedQuantityMT ?? current.record.returnedQuantityMT ?? 0), deliveryDate: input.deliveryDate ?? current.record.deliveryDate,

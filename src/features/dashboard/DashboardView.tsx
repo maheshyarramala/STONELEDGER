@@ -359,8 +359,8 @@ export function DashboardView({ settings, onNavigate }: DashboardViewProps) {
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700 sm:mt-0" aria-hidden="true" />
             <span className="leading-snug">
               <strong>Backup reminder:</strong> {backupReminder.statusLabel}. Save an encrypted{' '}
-              <span className="font-mono">.stledger</span> copy outside this browser to protect your
-              local records.
+              <span className="font-mono">.stledger</span> copy outside the cloud workspace to keep an
+              independent archive.
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -476,17 +476,26 @@ export function DashboardView({ settings, onNavigate }: DashboardViewProps) {
               <TableBody>
                 {recentPayments.length === 0 ? (
                   <TableRow><TableCell className="py-6 text-center text-xs text-muted-foreground">No payments yet.</TableCell></TableRow>
-                ) : recentPayments.map((p) => (
-                  <TableRow key={p.uid}>
-                    <TableCell className="pl-4 py-2.5">
-                      <div className="text-xs font-medium text-navy-900 truncate max-w-[140px]">{p.partyNameSnapshot}</div>
-                      <div className="text-[11px] text-muted-foreground font-mono">{formatDateIN(p.paymentDate)} · {PAYMENT_MODE_LABELS[p.mode] ?? p.mode}</div>
-                    </TableCell>
-                    <TableCell className={`pr-4 text-right font-mono text-xs font-semibold tabular-nums ${p.direction === 'received_from_customer' ? 'text-emerald-700' : 'text-amber-700'}`}>
-                      {p.direction === 'received_from_customer' ? '+' : '-'}{formatINR(p.amount, { decimals: false })}
-                    </TableCell>
-                  </TableRow>
-                ))}
+                ) : recentPayments.map((p) => {
+                  const isInflow = p.direction === 'received_from_customer' || p.direction === 'refund_received';
+                  const isVoid = p.status === 'reversed' || p.status === 'cancelled';
+                  return (
+                    <TableRow key={p.uid} className={isVoid ? 'opacity-65' : undefined}>
+                      <TableCell className="pl-4 py-2.5">
+                        <div className={`text-xs font-medium truncate max-w-[140px] ${isVoid ? 'line-through text-muted-foreground' : 'text-navy-900'}`}>
+                          {p.partyNameSnapshot}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground font-mono">
+                          {formatDateIN(p.paymentDate)} · {PAYMENT_MODE_LABELS[p.mode] ?? p.mode}
+                          {isVoid ? ` · ${p.status === 'cancelled' ? 'Cancelled' : 'Reversed'}` : ''}
+                        </div>
+                      </TableCell>
+                      <TableCell className={`pr-4 text-right font-mono text-xs font-semibold tabular-nums ${isVoid ? 'line-through text-muted-foreground' : isInflow ? 'text-emerald-700' : 'text-amber-700'}`}>
+                        {isInflow ? '+' : '-'}{formatINR(p.amount, { decimals: false })}
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
               </TableBody>
             </Table>
           </CardContent>
@@ -553,7 +562,7 @@ export function DashboardView({ settings, onNavigate }: DashboardViewProps) {
           <CardHeader>
             <CardTitle>Masters Setup &amp; Quick Navigation</CardTitle>
             <CardDescription>
-              All 19 of 19 ERP modules are live offline. Configure masters once for seamless auto-fill.
+              All 19 of 19 ERP modules are synced to Cloudflare D1. Configure masters once for seamless auto-fill.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex-1 space-y-4">
@@ -577,8 +586,8 @@ export function DashboardView({ settings, onNavigate }: DashboardViewProps) {
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-sm text-muted-foreground">
               <span>
-                Production-ready offline ERP with AES-256-GCM encrypted{' '}
-                <span className="font-mono text-xs">.stledger</span> backup &amp; restore.
+                Cloud-backed ERP on Cloudflare D1 with AES-256-GCM encrypted{' '}
+                <span className="font-mono text-xs">.stledger</span> backup export.
               </span>
               <Button type="button" variant="outline" size="sm" onClick={() => onNavigate('backup')}>
                 Backup &amp; Cloud Health

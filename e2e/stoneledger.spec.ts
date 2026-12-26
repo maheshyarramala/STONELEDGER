@@ -411,4 +411,41 @@ test.describe('StoneLedger Cloud E2E — Auth Gate, All 19 Modules, Persistence 
     ).toBeVisible();
     await context.setOffline(false);
   });
+
+  test('renders key ERP views without horizontal overflow on tablet (768x1024)', async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await attachCloudApiMock(page, { startAuthenticated: true });
+    for (const hash of ['dashboard', 'invoices', 'customer-ledger', 'reports', 'eway-bill']) {
+      await page.goto(`/#/${hash}`);
+      await page.waitForLoadState('domcontentloaded');
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth + 1
+      );
+      expect(overflow, `Horizontal overflow detected on #/${hash} at 768px`).toBe(false);
+    }
+  });
+
+  test('surfaces stale-revision conflict error without silently overwriting settings', async ({
+    page,
+  }) => {
+    await attachCloudApiMock(page, { startAuthenticated: true });
+    await page.goto('/#/settings');
+    await expect(page.getByRole('heading', { name: /Settings & Cloud Database/i })).toBeVisible();
+
+    // Force a 409 conflict on the next save attempt
+    await page.route('**/api/data/batch', (route) =>
+      route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          error: 'This record was updated in another session. Refresh and retry.',
+          code: 'REVISION_CONFLICT',
+        }),
+      })
+    );
+
+    await page.locator('#backupReminderDays').fill('21');
+    await page.getByRole('button', { name: /Save Settings/i }).click();
+    await expect(page.getByText(/updated in another session|conflict|refresh/i).first()).toBeVisible();
+  });
 });

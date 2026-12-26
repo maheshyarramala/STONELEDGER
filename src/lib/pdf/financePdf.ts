@@ -348,26 +348,19 @@ function drawTable(
     let cx = MARGIN;
     cols.forEach((c, ci) => {
       const val = clean(r[ci] ?? '');
-      const maxChars = Math.max(8, Math.floor(c.width / (fSize * 0.56)));
-      const clipped = val.length > maxChars ? `${val.slice(0, maxChars - 1)}~` : val;
+      const cellFont = isLastBold ? cursor.fontBold : cursor.fontRegular;
+      const cellColor = isLastBold ? NAVY : SLATE_TEXT;
       if (c.align === 'right') {
-        drawRight(
-          p,
-          clipped,
-          cx + c.width - 5,
-          cursor.y - 11,
-          fSize,
-          isLastBold ? cursor.fontBold : cursor.fontRegular,
-          isLastBold ? NAVY : SLATE_TEXT
-        );
+        const usableW = Math.max(20, c.width - 8);
+        let drawSize = fSize;
+        while (drawSize > 5.0 && cellFont.widthOfTextAtSize(val, drawSize) > usableW) {
+          drawSize -= 0.2;
+        }
+        drawRight(p, val, cx + c.width - 5, cursor.y - 11, drawSize, cellFont, cellColor);
       } else {
-        p.drawText(clipped, {
-          x: cx + 5,
-          y: cursor.y - 11,
-          size: fSize,
-          font: isLastBold ? cursor.fontBold : cursor.fontRegular,
-          color: isLastBold ? NAVY : SLATE_TEXT,
-        });
+        const maxChars = Math.max(8, Math.floor(c.width / (fSize * 0.56)));
+        const clipped = val.length > maxChars ? `${val.slice(0, maxChars - 1)}~` : val;
+        p.drawText(clipped, { x: cx + 5, y: cursor.y - 11, size: fSize, font: cellFont, color: cellColor });
       }
       cx += c.width;
     });

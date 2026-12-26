@@ -205,6 +205,7 @@ export async function reallocateCloudPayment(paymentUid:string,newAllocations:Cl
  const ev:PaymentEventRecord={uid:uid("pevt"),createdAt:now,updatedAt:now,paymentUid,paymentRefNumber:p.referenceNumber,eventType:"reallocated",summary:"Reallocated "+p.referenceNumber+": ₹"+total.toFixed(2)+" allocated",details:reason.trim(),actor:"StoneLedger"};
  ops.push({action:"create",table:"paymentEvents",uid:ev.uid,expectedRevision:0,record:ev as any});
  const al=audit(paymentUid,"payment","update","Reallocated payment "+p.referenceNumber+": "+reason.trim()+".");ops.push({action:"create",table:"auditLogs",uid:al.uid,expectedRevision:0,record:al as any});
+ if(ops.length>40)throw new Error("This reallocation affects too many rows to save atomically. Reduce allocations and retry.");
  await applyCloudBatch(ops);return updated;
 }
 

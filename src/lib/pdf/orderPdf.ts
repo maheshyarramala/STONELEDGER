@@ -269,6 +269,7 @@ function drawItemsTable(params: {
 }
 
 function drawTotalsAndFooter(params: {
+  pdfDoc: PDFDocument;
   page: PDFPage;
   y: number;
   subtotal: number;
@@ -286,8 +287,13 @@ function drawTotalsAndFooter(params: {
   fontRegular: PDFFont;
   fontBold: PDFFont;
 }) {
-  const { page, fontRegular, fontBold } = params;
-  const startY = Math.max(params.y, 170);
+  const { fontRegular, fontBold } = params;
+  let page = params.page;
+  let startY = params.y;
+  if (startY < 190) {
+    page = params.pdfDoc.addPage([PAGE_W, PAGE_H]);
+    startY = PAGE_H - MARGIN - 16;
+  }
 
   // Left notes
   let ly = startY;
@@ -425,6 +431,7 @@ export async function generatePurchaseOrderPdf(
   });
 
   drawTotalsAndFooter({
+    pdfDoc,
     page: tableResult.page,
     y: tableResult.y,
     subtotal: order.subtotal,
@@ -512,6 +519,7 @@ export async function generateSalesOrderPdf(
   }
 
   drawTotalsAndFooter({
+    pdfDoc,
     page: tableResult.page,
     y: tableResult.y,
     subtotal: order.subtotal,

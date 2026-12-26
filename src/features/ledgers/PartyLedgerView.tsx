@@ -153,6 +153,18 @@ export function PartyLedgerView({ mode, settings }: PartyLedgerViewProps) {
       : data.suppliers.map((s) => ({ uid: s.uid, name: s.factoryName || s.legalName, gstin: s.gstin || '' }));
   }, [data, mode]);
 
+  const availableFYs = React.useMemo(() => {
+    const years = new Set<string>([settings.activeFinancialYear]);
+    if (data) {
+      for (const x of data.salesInvoices) if (x.financialYear) years.add(x.financialYear);
+      for (const x of data.purchaseInvoices) if (x.financialYear) years.add(x.financialYear);
+      for (const x of data.payments) if (x.financialYear) years.add(x.financialYear);
+      for (const x of data.openingBalances) if (x.financialYear) years.add(x.financialYear);
+      for (const x of data.adjustments) if (x.financialYear) years.add(x.financialYear);
+    }
+    return Array.from(years).filter(Boolean).sort((a, b) => b.localeCompare(a));
+  }, [data, settings.activeFinancialYear]);
+
   React.useEffect(() => {
     if (parties.length > 0 && !parties.some((p) => p.uid === selectedPartyUid)) {
       setSelectedPartyUid(parties[0].uid);
@@ -320,7 +332,9 @@ export function PartyLedgerView({ mode, settings }: PartyLedgerViewProps) {
             <Label>Financial Year</Label>
             <SelectNative value={fyFilter} onChange={(e) => setFyFilter(e.target.value)}>
               <option value="all">All FYs</option>
-              <option value={settings.activeFinancialYear}>FY {settings.activeFinancialYear}</option>
+              {availableFYs.map((fy) => (
+                <option key={fy} value={fy}>FY {fy}</option>
+              ))}
             </SelectNative>
           </div>
           <div className="space-y-1">

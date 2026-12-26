@@ -241,7 +241,7 @@ export function ReportsView({ settings }: ReportsViewProps) {
             <h1 className="font-display text-2xl font-bold tracking-tight text-navy-900">Financial Reports</h1>
           </div>
           <p className="text-sm text-muted-foreground">
-            Sales, purchases, tonnage, receivables/payables ageing, expenses, transparent Management P&amp;L, and GST Summary — computed offline.
+            Sales, purchases, tonnage, receivables/payables ageing, expenses, transparent Management P&amp;L, and GST Summary — computed from Cloudflare D1.
           </p>
         </div>
       </div>
@@ -519,12 +519,31 @@ export function ReportsView({ settings }: ReportsViewProps) {
                   () =>
                     generateOutstandingReportPdf(
                       'CUSTOMER OUTSTANDING & AGEING',
-                      report.sales.byCustomer.map((c) => {
-                        const bal = (raw?.salesInvoices ?? [])
-                          .filter((i) => i.customerUid === c.customerUid && i.status !== 'draft' && i.status !== 'cancelled' && i.documentKind === 'tax_invoice')
-                          .reduce((s, i) => s + i.balanceDue, 0);
-                        return { name: c.name, docCount: c.count, totalValue: c.grossValue, settled: roundCurrency(c.grossValue - bal), balanceDue: roundCurrency(bal) };
-                      }),
+                      (() => {
+                        const grouped = new Map<string, { name: string; docCount: number; totalValue: number; balanceDue: number }>();
+                        for (const inv of raw?.salesInvoices ?? []) {
+                          if (inv.documentKind !== 'tax_invoice' || inv.status === 'draft' || inv.status === 'cancelled') continue;
+                          const cur = grouped.get(inv.customerUid) ?? {
+                            name: inv.billToSnapshot?.legalName || 'Unknown Customer',
+                            docCount: 0,
+                            totalValue: 0,
+                            balanceDue: 0,
+                          };
+                          cur.docCount += 1;
+                          cur.totalValue = roundCurrency(cur.totalValue + inv.totalAmount);
+                          cur.balanceDue = roundCurrency(cur.balanceDue + inv.balanceDue);
+                          grouped.set(inv.customerUid, cur);
+                        }
+                        return Array.from(grouped.values())
+                          .map((c) => ({
+                            name: c.name,
+                            docCount: c.docCount,
+                            totalValue: c.totalValue,
+                            settled: roundCurrency(Math.max(0, c.totalValue - c.balanceDue)),
+                            balanceDue: c.balanceDue,
+                          }))
+                          .sort((a, b) => b.balanceDue - a.balanceDue);
+                      })(),
                       report.receivablesPayables.customerAgeing,
                       asOfDate,
                       raw?.biz

@@ -113,6 +113,9 @@ export async function saveCloudExpense(input: SaveCloudExpenseInput, current: Cl
   if (input.linkedPurchaseOrderUid && (!po || po.status === "cancelled")) throw new Error("The selected purchase order is missing or cancelled.");
   if (input.linkedSalesOrderUid && (!so || so.status === "cancelled")) throw new Error("The selected sales order is missing or cancelled.");
   if (current) {
+    if (fy !== current.record.financialYear) {
+      throw new Error("Cannot change the expense date outside financial year " + current.record.financialYear + " after voucher number " + current.record.expenseNumber + " is assigned.");
+    }
     const activeAllocations = paymentAllocations.filter(x => x.record.targetType === "expense" && x.record.targetUid === current.uid && x.record.status === "active").map(x => x.record);
     validateExpenseEditAgainstAllocations(current.record, input, activeAllocations);
   }
