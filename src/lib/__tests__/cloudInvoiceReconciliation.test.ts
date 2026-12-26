@@ -94,7 +94,7 @@ describe("cloud invoice reconciliation", () => {
   });
 
   it("detects stored sales invoice balance drift after adjustment notes", () => {
-    const original = sales({ receivedAmount: 600, balanceDue: 450 });
+    const original = sales({ receivedAmount: 600, balanceDue: 200 });
     const credit = sales({
       uid: "cn-drift", invoiceNumber: "CN-DRIFT", documentKind: "credit_note", originalInvoiceUid: original.uid,
       totalAmount: 250,
