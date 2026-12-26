@@ -4,11 +4,11 @@ import type { PaymentRecord, PurchaseInvoice, SalesInvoice, AdvanceRecord, Advan
 
 const sales = (overrides: Partial<SalesInvoice> = {}) => ({
   uid: "si-1", invoiceNumber: "SI-001", documentKind: "tax_invoice", status: "finalized",
-  customerUid: "cust-1", totalAmount: 1000, receivedAmount: 600, ...overrides,
+  customerUid: "cust-1", totalAmount: 1000, receivedAmount: 600, balanceDue: 400, ...overrides,
 } as SalesInvoice);
 const purchase = (overrides: Partial<PurchaseInvoice> = {}) => ({
   uid: "pi-1", invoiceNumber: "PI-001", status: "finalized",
-  supplierUid: "sup-1", totalAmount: 1000, paidAmount: 400, ...overrides,
+  supplierUid: "sup-1", totalAmount: 1000, paidAmount: 400, balanceDue: 600, ...overrides,
 } as PurchaseInvoice);
 const payment = (overrides: Partial<PaymentRecord> = {}) => ({
   uid: "pay-1", referenceNumber: "PV-001", status: "posted", partyType: "supplier",
@@ -47,6 +47,67 @@ describe("cloud invoice reconciliation", () => {
     expect(issues.some((issue) => issue.id.startsWith("duplicate:"))).toBe(true);
     expect(issues.some((issue) => issue.id.startsWith("payment-overallocated:"))).toBe(true);
     expect(issues.some((issue) => issue.id.startsWith("invoice-overpaid:"))).toBe(true);
+  });
+
+  it("reconciles finalized credit and debit notes against the adjusted receivable", () => {
+    const original = sales({ balanceDue: 200 });
+    const credit = sales({
+      uid: "cn-1", invoiceNumber: "CN-001", documentKind: "credit_note", originalInvoiceUid: original.uid,
+      totalAmount: 250, receivedAmount: 0, balanceDue: 0,
+    });
+    const debit = sales({
+      uid: "dn-1", invoiceNumber: "DN-001", documentKind: "debit_note", originalInvoiceUid: original.uid,
+      totalAmount: 50, receivedAmount: 0, balanceDue: 0,
+    });
+    const receipt = payment({
+      uid: "receipt-1", referenceNumber: "REC-001", partyType: "customer", partyUid: "cust-1",
+      paymentType: "customer_receipt", amount: 600,
+      allocations: [{ invoiceUid: original.uid, invoiceNumber: original.invoiceNumber, targetType: "sales_invoice", allocatedAmount: 600 }],
+    });
+    expect(reconcileCloudInvoices({
+      salesInvoices: [original, credit, debit], purchaseInvoices: [], payments: [receipt],
+      advanceAllocations: [], advances: [],
+    })).toEqual([]);
+  });
+
+  it("flags invalid adjustment-note links, customer mismatches and excessive credit notes", () => {
+    const original = sales({ balanceDue: 0, receivedAmount: 0 });
+    const wrongParty = sales({
+      uid: "cn-party", invoiceNumber: "CN-PARTY", documentKind: "credit_note", originalInvoiceUid: original.uid,
+      customerUid: "cust-2", totalAmount: 100,
+    });
+    const excess = sales({
+      uid: "cn-excess", invoiceNumber: "CN-EXCESS", documentKind: "credit_note", originalInvoiceUid: original.uid,
+      totalAmount: 1000,
+    });
+    const orphan = sales({
+      uid: "cn-orphan", invoiceNumber: "CN-ORPHAN", documentKind: "debit_note", originalInvoiceUid: "missing",
+      totalAmount: 100,
+    });
+    const issues = reconcileCloudInvoices({
+      salesInvoices: [original, wrongParty, excess, orphan], purchaseInvoices: [],
+      payments: [], advanceAllocations: [], advances: [],
+    });
+    expect(issues.some((issue) => issue.id === "note-party:cn-party")).toBe(true);
+    expect(issues.some((issue) => issue.id === "note-overadjusted:si-1")).toBe(true);
+    expect(issues.some((issue) => issue.id === "note-orphan:cn-orphan")).toBe(true);
+  });
+
+  it("detects stored sales invoice balance drift after adjustment notes", () => {
+    const original = sales({ receivedAmount: 600, balanceDue: 450 });
+    const credit = sales({
+      uid: "cn-drift", invoiceNumber: "CN-DRIFT", documentKind: "credit_note", originalInvoiceUid: original.uid,
+      totalAmount: 250,
+    });
+    const receipt = payment({
+      uid: "receipt-drift", partyType: "customer", partyUid: "cust-1", paymentType: "customer_receipt",
+      amount: 600, allocations: [{ invoiceUid: original.uid, invoiceNumber: original.invoiceNumber, targetType: "sales_invoice", allocatedAmount: 600 }],
+    });
+    const issues = reconcileCloudInvoices({
+      salesInvoices: [original, credit], purchaseInvoices: [], payments: [receipt],
+      advanceAllocations: [], advances: [],
+    });
+    expect(issues.some((issue) => issue.id === "outstanding-drift:si-1" && issue.amount === 50)).toBe(true);
   });
 
   it("includes active advances and ignores reversed payments, advances and cancelled invoices", () => {
