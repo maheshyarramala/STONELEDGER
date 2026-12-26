@@ -12,7 +12,7 @@ This branch introduces the server foundation for the online migration. Do not sw
    - `RESEND_API_KEY` — Resend API key used only by the server.
    - `MAIL_FROM` — verified sender identity accepted by your email provider.
    - `APP_BASE_URL` — deployed StoneLedger URL, without a trailing slash.
-5. Deploy a preview from this feature branch and complete the one-time setup flow once the UI is added.
+5. Deploy a preview from this feature branch and complete the one-time setup flow shown by the preview login screen.
 
 ## Current implementation status
 
@@ -22,4 +22,4 @@ This branch introduces the server foundation for the online migration. Do not sw
 - Password reset links are single-use, expire after 30 minutes, and revoke all active sessions.
 - Reset responses do not disclose whether an email address is registered.
 - Login and reset requests have database-backed rate limits and all state-changing auth requests validate the request Origin.
-- The existing Dexie business modules are **not yet migrated**. Existing local records are not deleted or changed by this foundation. Continue with the API data layer, authenticated UI, and verified import/export before removing Dexie from the application.
+- The sign-in/setup/recovery UI and authenticated versioned record list/write endpoints are present. The existing Dexie business modules are **not yet migrated**. Existing local records are not deleted or changed by this foundation. Do not enter business data in the preview. Next work must migrate every module to the cloud API, add atomic multi-record operations and verified legacy import/export, then run the full test suite before Dexie is removed.

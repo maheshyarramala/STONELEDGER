@@ -37,7 +37,7 @@ export async function readJson<T>(request: Request): Promise<T | null> {
   const type = request.headers.get("content-type") ?? "";
   if (!type.toLowerCase().includes("application/json")) return null;
   const length = Number(request.headers.get("content-length") ?? 0);
-  if (length > 16_384) return null;
+  if (length > 1_000_000) return null;
   try {
     return (await request.json()) as T;
   } catch {
@@ -72,7 +72,7 @@ export function clearSessionCookie(): string {
 
 export async function currentUser(request: Request, env: Env): Promise<AuthUser | null> {
   const cookie = request.headers.get("Cookie") ?? "";
-  const match = cookie.match(/(?:^|;\\s*)stoneledger_session=([a-f0-9]{64})(?:;|$)/);
+  const match = cookie.match(/(?:^|;\s*)stoneledger_session=([a-f0-9]{64})(?:;|$)/);
   if (!match) return null;
   const tokenHash = await sha256Hex(match[1]);
   const row = await env.DB.prepare(
