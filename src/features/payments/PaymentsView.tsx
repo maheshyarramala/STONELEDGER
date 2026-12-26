@@ -547,7 +547,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     const inRange = (date: string) => (!statementFrom || date >= statementFrom) && (!statementTo || date <= statementTo);
     const inFY = (fy: string) => statementFY === 'all' || fy === statementFY;
     const hires = data.lorryHires.filter((h) => h.transporterUid === uid && h.status === 'confirmed' && inFY(h.financialYear)).sort((a,b) => a.hireDate.localeCompare(b.hireDate));
-    const payments = data.payments.filter((p) => p.partyType === 'transporter' && p.partyUid === uid && p.paymentType === 'transporter_payment' && p.status !== 'reversed' && p.status !== 'cancelled' && inFY(p.financialYear)).sort((a,b) => a.paymentDate.localeCompare(b.paymentDate));
+    const payments = data.payments.filter((p) => p.partyType === 'transporter' && p.partyUid === uid && (p.paymentType === 'transporter_payment' || (!p.paymentType && p.direction === 'paid_to_transporter')) && p.status !== 'reversed' && p.status !== 'cancelled' && inFY(p.financialYear)).sort((a,b) => a.paymentDate.localeCompare(b.paymentDate));
     const advances = data.advances.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.status !== 'reversed' && a.status !== 'cancelled' && inFY(a.financialYear)).sort((a,b) => a.advanceDate.localeCompare(b.advanceDate));
     const adjustments = data.advanceAllocations.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.targetType === 'lorry_hire').sort((a,b) => a.allocationDate.localeCompare(b.allocationDate));
     const openingBalances = data.openingBalances.filter((o) => o.accountType === 'transporter' && o.partyUid === uid && o.status === 'active' && inFY(o.financialYear)).sort((a,b) => a.effectiveDate.localeCompare(b.effectiveDate));
@@ -555,7 +555,8 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     for (const o of openingBalances) allEntries.push({date:o.effectiveDate,type:'Opening Balance',reference:o.financialYear,description:o.sourceDescription,debit:o.balanceType==='dr'?o.amount:0,credit:o.balanceType==='cr'?o.amount:0,status:'active'});
     for (const h of hires) allEntries.push({date:h.hireDate,type:'Lorry Hire',reference:h.voucherNumber,description:h.vehicleNumberSnapshot+' · '+h.originLocation+' to '+h.destinationLocation,debit:h.grandTotalPayable??h.totalPayableBeforeTax,credit:0,status:h.paymentStatus});
     for (const p of payments) {
-      const allocated=(p.allocations??[]).filter((a: NonNullable<PaymentRecord['allocations']>[number])=>a.targetType==='lorry_hire').reduce((sum: number,a: NonNullable<PaymentRecord['allocations']>[number])=>sum+a.allocatedAmount,0);
+      const hireUids = new Set(hires.map((h) => h.uid));
+      const allocated=(p.allocations??[]).filter((a: NonNullable<PaymentRecord['allocations']>[number])=>a.targetType==='lorry_hire' || (!a.targetType && hireUids.has(a.invoiceUid))).reduce((sum: number,a: NonNullable<PaymentRecord['allocations']>[number])=>sum+a.allocatedAmount,0);
       if(allocated>0) allEntries.push({date:p.paymentDate,type:'Transporter Payout',reference:p.referenceNumber,description:p.mode+' · '+(p.bankOrUpiRef??''),debit:0,credit:allocated,status:'posted'});
     }
     for (const a of advances) if(a.originalAmount>0) allEntries.push({date:a.advanceDate,type:'Transport Advance',reference:a.advanceNumber,description:'Advance issued; available '+a.availableBalance.toFixed(2),debit:0,credit:a.originalAmount,status:a.status});
