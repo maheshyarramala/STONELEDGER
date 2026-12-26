@@ -4,10 +4,8 @@ import type { ModuleId } from '@/src/config/navigation';
 import type {
   AppSettings,
   BusinessProfile,
-  Customer,
   Product,
   PurchaseOrder,
-  SalesOrder,
   Supplier,
 } from '@/src/db/types';
 import { Button } from '@/src/components/ui/button';
@@ -22,10 +20,8 @@ interface InvoicesViewProps {
 
 export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
   const [businessProfile, setBusinessProfile] = React.useState<BusinessProfile>();
-  const [customers, setCustomers] = React.useState<Customer[]>([]);
   const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
   const [products, setProducts] = React.useState<Product[]>([]);
-  const [salesOrders, setSalesOrders] = React.useState<SalesOrder[]>([]);
   const [purchaseOrders, setPurchaseOrders] = React.useState<PurchaseOrder[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [loadError, setLoadError] = React.useState<string | null>(null);
@@ -33,12 +29,10 @@ export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
   const refreshCloudMasters = React.useCallback(async () => {
     setLoadError(null);
     try {
-      const [profileRows, customerRows, supplierRows, productRows, salesOrderRows, purchaseOrderRows] = await Promise.all([
+      const [profileRows, supplierRows, productRows, purchaseOrderRows] = await Promise.all([
         listAllCloudRecords<BusinessProfile>('businessProfiles'),
-        listAllCloudRecords<Customer>('customers'),
         listAllCloudRecords<Supplier>('suppliers'),
         listAllCloudRecords<Product>('products'),
-        listAllCloudRecords<SalesOrder>('salesOrders'),
         listAllCloudRecords<PurchaseOrder>('purchaseOrders'),
       ]);
       const profiles = profileRows.map((row) => row.record);
@@ -46,10 +40,8 @@ export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
         profiles.filter((profile) => profile.isActive).sort((a, b) => (b.version ?? 1) - (a.version ?? 1))[0]
         ?? profiles.sort((a, b) => (b.version ?? 1) - (a.version ?? 1))[0]
       );
-      setCustomers(customerRows.map((row) => row.record));
       setSuppliers(supplierRows.map((row) => row.record));
       setProducts(productRows.map((row) => row.record));
-      setSalesOrders(salesOrderRows.map((row) => row.record));
       setPurchaseOrders(purchaseOrderRows.map((row) => row.record));
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : 'Unable to load invoice master data from the central database.');
