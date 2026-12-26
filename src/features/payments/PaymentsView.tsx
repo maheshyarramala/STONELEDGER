@@ -15,6 +15,8 @@ import {
   isFinalizedSalesInvoice,
   PAYMENT_MODE_LABELS,
   PAYMENT_TYPE_LABELS,
+  isSupplierExpenseEligibleForPayment,
+  getExpenseOutstanding,
 } from '@/src/lib/finance';
 import {
   generateAdvanceStatementPdf,
@@ -188,14 +190,14 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
             outstanding: i.balanceDue,
           }));
         const expenseTargets = data.expenses
-          .filter((e) => e.status !== 'cancelled' && e.vendorType === 'supplier' && e.vendorUid === pUid && (e.balanceDue ?? 0) > 0.01)
+          .filter((e) => isSupplierExpenseEligibleForPayment(e, 'supplier_payment', pUid) && getExpenseOutstanding(e) > 0.01)
           .map((e) => ({
             targetType: 'expense' as const,
             uid: e.uid,
             number: `${e.expenseNumber} (Expense)`,
             date: e.expenseDate,
             total: e.amount,
-            outstanding: e.balanceDue ?? 0,
+            outstanding: getExpenseOutstanding(e),
           }));
         return [...purchaseTargets, ...expenseTargets];
       }
@@ -211,16 +213,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
             outstanding: lh.balancePayable,
           }));
       }
-      return data.expenses
-        .filter((e) => e.status !== 'cancelled' && (e.balanceDue ?? 0) > 0.01)
-        .map((e) => ({
-          targetType: 'expense',
-          uid: e.uid,
-          number: e.expenseNumber,
-          date: e.expenseDate,
-          total: e.amount,
-          outstanding: e.balanceDue ?? 0,
-        }));
+      return [];
     },
     [data]
   );

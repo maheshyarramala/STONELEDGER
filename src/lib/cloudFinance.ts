@@ -1,7 +1,7 @@
 import type { AdvanceAllocationRecord, AdvanceRecord, AuditLogEntry, BusinessProfile, BusinessSnapshot, Customer, DocumentSequence, DocumentSequenceHistoryEntry, DocumentSequenceType, ExpenseRecord, LorryHireRecord, OpeningBalanceRecord, PaymentAllocationEntry, PaymentAllocationRecord, PaymentEventRecord, PaymentMode, PaymentPartyType, PaymentRecord, PaymentRecordType, PurchaseInvoice, ReceiptRecord, SalesInvoice, Supplier, Transporter } from "../db/types";
 import { amountToWordsINR } from "../lib/gst/amountInWords";
 import { formatDocumentNumber, getFinancialYear, roundCurrency } from "./format";
-import { validatePaymentAllocation, isFinalizedPurchaseInvoice, isFinalizedSalesInvoice } from "./finance";
+import { validatePaymentAllocation, isFinalizedPurchaseInvoice, isFinalizedSalesInvoice, isSupplierExpenseEligibleForPayment, getExpenseOutstanding } from "./finance";
 import { applyCloudBatch, listAllCloudRecords, getCloudRecord, type CloudBatchOperation, type CloudRecord } from "./cloudData";
 
 type Seq = DocumentSequence & { uid: string };
@@ -88,11 +88,11 @@ export async function recordCloudPayment(input:RecordCloudPaymentInput):Promise<
  for(const a of (input.allocations??[]).filter(x=>roundCurrency(x.allocatedAmount)>0)){
   const row=tables[a.targetType].find(x=>x.uid===a.targetUid);if(!row)throw new Error("An allocation target is no longer available. Refresh and retry.");
   const r=row.record as any;let number:string,outstanding:number;
-  if(a.targetType==="expense"&&(input.partyType!=="supplier"||input.paymentType!=="supplier_payment"||r.vendorType!=="supplier"||r.vendorUid!==input.partyUid))throw new Error("Only expenses explicitly linked to the selected supplier can be settled by a supplier payment.");
+  if(a.targetType==="expense"&&(input.partyType!=="supplier"||!isSupplierExpenseEligibleForPayment(r,input.paymentType,input.partyUid)))throw new Error("Only non-cancelled expenses explicitly linked to the selected supplier can be settled by a supplier payment.");
   if(a.targetType==="sales_invoice"){if(!isFinalizedSalesInvoice(r))throw new Error("Sales invoice "+r.invoiceNumber+" is not finalized.");number=r.invoiceNumber;outstanding=r.balanceDue;}
   else if(a.targetType==="purchase_invoice"){if(!isFinalizedPurchaseInvoice(r))throw new Error("Purchase invoice "+r.invoiceNumber+" is not eligible for settlement.");number=r.invoiceNumber;outstanding=r.balanceDue;}
   else if(a.targetType==="lorry_hire"){if(r.status==="cancelled")throw new Error("Lorry hire voucher is cancelled.");number=r.voucherNumber;outstanding=r.balancePayable;}
-  else {if(r.status==="cancelled")throw new Error("Expense is cancelled.");number=r.expenseNumber;outstanding=r.balanceDue??0;}
+  else {if(r.status==="cancelled")throw new Error("Expense is cancelled.");number=r.expenseNumber;outstanding=getExpenseOutstanding(r);}
   resolved.push({type:a.targetType,row,number,amount:roundCurrency(a.allocatedAmount),outstanding:roundCurrency(outstanding)});
  }
  const validation=validatePaymentAllocation({paymentAmount:amount,allocations:resolved.map(x=>({targetType:x.type,targetUid:x.row.uid,targetNumber:x.number,allocatedAmount:x.amount,eligibleOutstanding:x.outstanding})),allowUnallocatedAsAdvance:input.keepUnallocatedAsAdvance??true});
@@ -159,11 +159,11 @@ export async function reallocateCloudPayment(paymentUid:string,newAllocations:Cl
   const key=a.targetType+":"+a.targetUid;if(seen.has(key))throw new Error("A document can appear only once in a payment allocation.");seen.add(key);
   const row=(a.targetType==="sales_invoice"?sales:a.targetType==="purchase_invoice"?purchases:expenses).find(x=>x.uid===a.targetUid);if(!row)throw new Error("An allocation target is no longer available.");
   const r=row.record as any;
-  if(a.targetType==="sales_invoice"?!isFinalizedSalesInvoice(r):a.targetType==="purchase_invoice"?!isFinalizedPurchaseInvoice(r):r.status==="cancelled"||p.partyType!=="supplier"||r.vendorType!=="supplier"||r.vendorUid!==p.partyUid)throw new Error("An allocation target is not eligible for this payment party.");
+  if(a.targetType==="sales_invoice"?!isFinalizedSalesInvoice(r):a.targetType==="purchase_invoice"?!isFinalizedPurchaseInvoice(r):p.partyType!=="supplier"||!isSupplierExpenseEligibleForPayment(r,p.paymentType??"",p.partyUid))throw new Error("An allocation target is not eligible for this payment party.");
   const prior=delta.get(key)?.amount??0,paid=a.targetType==="sales_invoice"?(r.receivedAmount??0):(r.paidAmount??0);
-  const outstanding=roundCurrency(Math.max(0,(a.targetType==="expense"?r.amount:r.totalAmount)-(paid+prior))),amount=roundCurrency(a.allocatedAmount);
+  const outstanding=a.targetType==="expense"?roundCurrency(Math.max(0,getExpenseOutstanding(r)-prior)):roundCurrency(Math.max(0,r.totalAmount-(paid+prior))),amount=roundCurrency(a.allocatedAmount);
   if(amount<=0||amount>outstanding+.01)throw new Error("Allocation exceeds the restored outstanding balance for "+r.invoiceNumber+".");
-  resolved.push({row,type:a.targetType,number:r.invoiceNumber,amount});
+  resolved.push({row,type:a.targetType,number:a.targetType==="expense"?r.expenseNumber:r.invoiceNumber,amount});
   const entry=delta.get(key)??{row,type:a.targetType,amount:0};entry.amount+=amount;delta.set(key,entry);
  }
  const total=roundCurrency(resolved.reduce((s,x)=>s+x.amount,0));if(total>p.amount+.01)throw new Error("Allocated total exceeds the payment amount.");

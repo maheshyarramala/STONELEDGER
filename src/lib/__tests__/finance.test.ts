@@ -176,6 +176,23 @@ function makePurchaseInvoice(overrides: Partial<PurchaseInvoice>): PurchaseInvoi
 }
 
 describe('Bundle 6 Financial Calculation Engine', () => {
+  it('only permits supplier-linked posted expenses for supplier payment settlement', async () => {
+    const { isSupplierExpenseEligibleForPayment, getExpenseOutstanding } = await import('../finance');
+    const base = {
+      uid: 'exp_1', createdAt: '2026-04-01T00:00:00Z', updatedAt: '2026-04-01T00:00:00Z',
+      expenseNumber: 'SL-EXP/2026-27/0001', financialYear: '2026-27', expenseDate: '2026-04-01',
+      category: 'office_expenses' as const, amount: 1200, paidAmount: 200, balanceDue: 1000,
+      paymentMode: 'bank_transfer' as const, paidTo: 'Deccan Quarry', vendorUid: 'sup_1',
+      vendorType: 'supplier' as const, status: 'posted' as const, notes: '',
+    };
+    expect(isSupplierExpenseEligibleForPayment(base, 'supplier_payment', 'sup_1')).toBe(true);
+    expect(isSupplierExpenseEligibleForPayment(base, 'supplier_payment', 'sup_2')).toBe(false);
+    expect(isSupplierExpenseEligibleForPayment(base, 'other_payment', 'sup_1')).toBe(false);
+    expect(isSupplierExpenseEligibleForPayment({ ...base, status: 'cancelled' }, 'supplier_payment', 'sup_1')).toBe(false);
+    expect(getExpenseOutstanding(base)).toBe(1000);
+    expect(getExpenseOutstanding({ ...base, balanceDue: undefined })).toBe(1000);
+  });
+
   it('validates payment allocations, blocks duplicates, and rejects over-allocation', () => {
     const ok = validatePaymentAllocation({
       paymentAmount: 60000,

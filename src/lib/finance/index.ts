@@ -163,6 +163,18 @@ export interface AllocationValidationItem {
   eligibleOutstanding: number;
 }
 
+export function isSupplierExpenseEligibleForPayment(expense: ExpenseRecord, paymentType: string, supplierUid: string): boolean {
+  return paymentType === 'supplier_payment' &&
+    expense.status !== 'cancelled' &&
+    expense.vendorType === 'supplier' &&
+    expense.vendorUid === supplierUid;
+}
+
+export function getExpenseOutstanding(expense: ExpenseRecord): number {
+  const outstanding = expense.balanceDue ?? (expense.amount - (expense.paidAmount ?? 0));
+  return roundCurrency(Math.max(0, outstanding));
+}
+
 export function validatePaymentAllocation(params: {
   paymentAmount: number;
   allocations: AllocationValidationItem[];
