@@ -750,7 +750,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
                 }}
                 onReverse={(p) => {
                   setReverseReason('');
-                  setReverseState({ kind: 'payment', id: p.id!, label: p.referenceNumber });
+                  setReverseState({ kind: 'payment', id: p.uid, label: p.referenceNumber });
                 }}
               />
             </CardContent>
@@ -823,7 +823,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
                 }}
                 onReverse={(p) => {
                   setReverseReason('');
-                  setReverseState({ kind: 'payment', id: p.id!, label: p.referenceNumber });
+                  setReverseState({ kind: 'payment', id: p.uid, label: p.referenceNumber });
                 }}
               />
             </CardContent>
