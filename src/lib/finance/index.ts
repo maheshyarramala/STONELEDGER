@@ -619,6 +619,7 @@ export function buildCustomerLedger(params: {
   for (const inv of custInvoices) {
     if (isFinalizedSalesInvoice(inv)) {
       const dueDate = inv.dueDate || inv.invoiceDate;
+      const adjustedOutstanding = getSalesInvoiceAdjustedOutstanding(inv, custInvoices);
       if (
         isInDateRange(inv.invoiceDate, {
           financialYear: params.financialYear,
@@ -637,15 +638,15 @@ export function buildCustomerLedger(params: {
           debit: roundCurrency(inv.totalAmount),
           credit: 0,
           dueDate,
-          outstanding: roundCurrency(inv.balanceDue),
+          outstanding: adjustedOutstanding,
         });
       }
 
-      if (inv.balanceDue > 0.01) {
+      if (adjustedOutstanding > 0.01) {
         const adj = getSalesInvoiceCreditDebitAdjustments(inv.uid, custInvoices);
         const { bucket, daysOverdue } = computeAgeingBucket(dueDate, params.asOfDate);
-        ageing[bucket] = roundCurrency(ageing[bucket] + inv.balanceDue);
-        ageing.total = roundCurrency(ageing.total + inv.balanceDue);
+        ageing[bucket] = roundCurrency(ageing[bucket] + adjustedOutstanding);
+        ageing.total = roundCurrency(ageing.total + adjustedOutstanding);
         outstandingInvoices.push({
           uid: inv.uid,
           number: inv.invoiceNumber,
@@ -654,7 +655,7 @@ export function buildCustomerLedger(params: {
           originalAmount: roundCurrency(inv.totalAmount),
           noteAdjustment: adj.netAdjustment,
           settledAmount: roundCurrency(inv.receivedAmount),
-          balanceDue: roundCurrency(inv.balanceDue),
+          balanceDue: adjustedOutstanding,
           daysOverdue,
           bucket,
           status: inv.status,
