@@ -80,6 +80,8 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
   const [activeTab, setActiveTab] = React.useState('payments');
   const [search, setSearch] = React.useState('');
   const [statementTransporterUid, setStatementTransporterUid] = React.useState<string | null>(null);
+  const [statementFrom, setStatementFrom] = React.useState('');
+  const [statementTo, setStatementTo] = React.useState('');
 
   // Record Payment Dialog
   const [payOpen, setPayOpen] = React.useState(false);
@@ -541,25 +543,35 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
   const transporterStatement = React.useMemo(() => {
     if (!data || !statementTransporterUid) return null;
     const uid = statementTransporterUid;
-    return {
-      hires: data.lorryHires.filter((h) => h.transporterUid === uid && h.status !== 'cancelled').sort((a,b) => a.hireDate.localeCompare(b.hireDate)),
-      payments: data.payments.filter((p) => p.partyType === 'transporter' && p.partyUid === uid && p.status !== 'reversed' && p.status !== 'cancelled').sort((a,b) => a.paymentDate.localeCompare(b.paymentDate)),
-      advances: data.advances.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.status !== 'reversed' && a.status !== 'cancelled').sort((a,b) => a.advanceDate.localeCompare(b.advanceDate)),
-      adjustments: data.advanceAllocations.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.targetType === 'lorry_hire').sort((a,b) => a.allocationDate.localeCompare(b.allocationDate)),
-      openingBalances: data.openingBalances.filter((o) => o.accountType === 'transporter' && o.partyUid === uid && o.status === 'active').sort((a,b) => a.effectiveDate.localeCompare(b.effectiveDate)),
-    };
-  }, [data, statementTransporterUid]);
+    const inRange = (date: string) => (!statementFrom || date >= statementFrom) && (!statementTo || date <= statementTo);
+    const hires = data.lorryHires.filter((h) => h.transporterUid === uid && h.status === 'confirmed').sort((a,b) => a.hireDate.localeCompare(b.hireDate));
+    const payments = data.payments.filter((p) => p.partyType === 'transporter' && p.partyUid === uid && p.paymentType === 'transporter_payment' && p.status !== 'reversed' && p.status !== 'cancelled').sort((a,b) => a.paymentDate.localeCompare(b.paymentDate));
+    const advances = data.advances.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.status !== 'reversed' && a.status !== 'cancelled').sort((a,b) => a.advanceDate.localeCompare(b.advanceDate));
+    const adjustments = data.advanceAllocations.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.targetType === 'lorry_hire').sort((a,b) => a.allocationDate.localeCompare(b.allocationDate));
+    const openingBalances = data.openingBalances.filter((o) => o.accountType === 'transporter' && o.partyUid === uid && o.status === 'active').sort((a,b) => a.effectiveDate.localeCompare(b.effectiveDate));
+    const allEntries: Array<{date:string;type:string;reference:string;description:string;debit:number;credit:number;status:string}> = [];
+    for (const o of openingBalances) allEntries.push({date:o.effectiveDate,type:'Opening Balance',reference:o.financialYear,description:o.sourceDescription,debit:o.balanceType==='dr'?o.amount:0,credit:o.balanceType==='cr'?o.amount:0,status:'active'});
+    for (const h of hires) allEntries.push({date:h.hireDate,type:'Lorry Hire',reference:h.voucherNumber,description:h.vehicleNumberSnapshot+' · '+h.originLocation+' to '+h.destinationLocation,debit:h.grandTotalPayable??h.totalPayableBeforeTax,credit:0,status:h.paymentStatus});
+    for (const p of payments) {
+      const allocated=(p.allocations??[]).filter(a=>a.targetType==='lorry_hire').reduce((sum,a)=>sum+a.allocatedAmount,0);
+      if(allocated>0) allEntries.push({date:p.paymentDate,type:'Transporter Payout',reference:p.referenceNumber,description:p.mode+' · '+(p.bankOrUpiRef??''),debit:0,credit:allocated,status:'posted'});
+    }
+    for (const a of advances) if(a.originalAmount>0) allEntries.push({date:a.advanceDate,type:'Transport Advance',reference:a.advanceNumber,description:'Advance issued; available '+a.availableBalance.toFixed(2),debit:0,credit:a.originalAmount,status:a.status});
+    allEntries.sort((a,b)=>a.date.localeCompare(b.date)||a.type.localeCompare(b.type)||a.reference.localeCompare(b.reference));
+    let running=0;
+    const entries=allEntries.map(e=>{running=roundCurrency(running+e.debit-e.credit);return {...e,runningBalance:running};});
+    const filteredEntries=entries.filter(e=>inRange(e.date));
+    const openingBalance=entries.filter(e=>statementFrom&&e.date<statementFrom).reduce((v,e)=>v+e.debit-e.credit,0);
+    const closingBalance=filteredEntries.length?filteredEntries[filteredEntries.length-1].runningBalance:openingBalance;
+    return {hires:hires.filter(h=>inRange(h.hireDate)),payments:payments.filter(p=>inRange(p.paymentDate)),advances:advances.filter(a=>inRange(a.advanceDate)),adjustments:adjustments.filter(a=>inRange(a.allocationDate)),openingBalances:openingBalances.filter(o=>inRange(o.effectiveDate)),entries:filteredEntries,openingBalance:roundCurrency(openingBalance),closingBalance:roundCurrency(closingBalance),allEntries};
+  }, [data, statementTransporterUid, statementFrom, statementTo]);
   const exportTransporterStatement = () => {
     if (!statementTransporter || !transporterStatement) return;
-    const rows: string[][] = [['Date','Entry Type','Reference','Description','Amount (INR)','Status']];
-    for (const h of transporterStatement.hires) rows.push([h.hireDate,'Lorry Hire',h.voucherNumber,`${h.vehicleNumberSnapshot} · ${h.originLocation} to ${h.destinationLocation}`,String(h.grandTotalPayable ?? h.totalPayableBeforeTax),h.paymentStatus]);
-    for (const p of transporterStatement.payments) rows.push([p.paymentDate,'Transporter Payout',p.referenceNumber,`${p.mode} · ${p.bankOrUpiRef ?? ''}`,String(p.amount),p.status ?? 'posted']);
-    for (const a of transporterStatement.advances) rows.push([a.advanceDate,'Transport Advance',a.advanceNumber,`Original ${a.originalAmount}; adjusted ${a.adjustedAmount}; available ${a.availableBalance}`,String(a.originalAmount),a.status]);
-    for (const a of transporterStatement.adjustments) rows.push([a.allocationDate,'Advance Adjustment',a.advanceNumber,`Against ${a.targetNumber}`,String(a.allocatedAmount),a.status]);
-    for (const o of transporterStatement.openingBalances) rows.push([o.effectiveDate,'Opening Balance',o.financialYear,`${o.sourceDescription} · ${o.balanceType.toUpperCase()}`,String(o.amount),o.status]);
+    const rows: string[][] = [['Date','Entry Type','Reference','Description','Debit (INR)','Credit (INR)','Running Balance (INR)','Status']];
+    for (const e of transporterStatement.entries) rows.push([e.date,e.type,e.reference,e.description,String(e.debit),String(e.credit),String(e.runningBalance),e.status]);
     const csv = rows.map((row) => row.map((v) => `"${String(v).replace(/"/g,'""')}"`).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
-    const link = document.createElement('a'); link.href=url; link.download=`transporter_statement_${statementTransporterUid}_${getTodayISO()}.csv`; link.click(); URL.revokeObjectURL(url);
+    const link = document.createElement('a'); link.href=url; link.download=`transporter_statement_${statementTransporterUid}_${statementFrom||'start'}_${statementTo||'today'}.csv`; link.click(); URL.revokeObjectURL(url);
   };
 
   return (
