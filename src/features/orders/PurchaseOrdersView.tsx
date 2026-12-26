@@ -27,11 +27,13 @@ import type {
   Supplier,
   Product,
   BusinessProfile,
+  ExpenseRecord,
   TransactionModel,
 } from '@/src/db/types';
 import { formatDateIN, formatDateTimeIN, formatINR, formatQuantity, getTodayISO } from '@/src/lib/format';
 import { calculateOrderTotals, determineInterState, type PricingLineInput } from '@/src/lib/pricing';
 import { computeQuantitySummary } from '@/src/lib/quantity';
+import { OrderExpenseSummaryCard } from './OrderExpenseSummary';
 import { generatePurchaseOrderPdf, generatePurchaseSummaryPdf } from '@/src/lib/pdf/orderPdf';
 import { ConfirmDialog } from '@/src/components/shared/ConfirmDialog';
 import { OrderDocumentPreviewModal } from '@/src/components/shared/OrderDocumentPreviewModal';
@@ -78,18 +80,21 @@ export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
   const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
   const [products, setProducts] = React.useState<Product[]>([]);
   const [businessProfile, setBusinessProfile] = React.useState<BusinessProfile | undefined>();
+  const [cloudExpenses, setCloudExpenses] = React.useState<ExpenseRecord[]>([]);
   const [cloudLoading, setCloudLoading] = React.useState(true);
   const [cloudError, setCloudError] = React.useState<string | null>(null);
   const purchaseOrders = React.useMemo(() => cloudOrderRows.map((row) => row.record), [cloudOrderRows]);
   const refreshCloudData = React.useCallback(async () => {
     setCloudError(null);
-    const [orders, supplierRows, productRows, profileRows] = await Promise.all([
+    const [orders, supplierRows, productRows, profileRows, expenseRows] = await Promise.all([
       loadCloudPurchaseOrders(),
       listAllCloudRecords<Supplier>('suppliers'),
       listAllCloudRecords<Product>('products'),
       listAllCloudRecords<BusinessProfile>('businessProfiles'),
+      listAllCloudRecords<ExpenseRecord>('expenses'),
     ]);
     setCloudOrderRows(orders);
+    setCloudExpenses(expenseRows.map((row) => row.record));
     setSuppliers(supplierRows.map((row) => row.record).sort((a, b) => a.factoryName.localeCompare(b.factoryName)));
     setProducts(productRows.map((row) => row.record).sort((a, b) => a.name.localeCompare(b.name)));
     setBusinessProfile(profileRows.map((row) => row.record).filter((row) => row.isActive).sort((a, b) => (b.version ?? 1) - (a.version ?? 1))[0]);
@@ -476,6 +481,8 @@ export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
             )}
           </div>
         </div>
+
+        <OrderExpenseSummaryCard order={selectedOrder} expenses={cloudExpenses} orderType="purchase" />
 
         {/* Quantity Progress */}
         <Card>
