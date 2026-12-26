@@ -109,7 +109,7 @@ export function mapRecordToNicPayload(
 ): NicEwbBillPayload {
   const fromState = toSafeInt(record.fromAddress?.stateCode);
   const toState = toSafeInt(record.toAddress?.stateCode);
-  const userGstin = (userGstinFallback || record.fromGstin || '').trim().toUpperCase();
+  const userGstin = (userGstinFallback || record.fromGstin || 'URP').trim().toUpperCase();
 
   const sourceItems =
     record.items && record.items.length > 0
@@ -266,9 +266,10 @@ export function validateNicPayloadEnvelope(envelope: NicEwbBulkEnvelope): string
         if (!Number.isFinite(value) || value < 0) errors.push(\`\${itemTag}: \${name} must be a non-negative number.\`);
       }
     });
-    for (const [name, value] of Object.entries({ totalValue: b.totalValue, cgstValue: b.cgstValue, sgstValue: b.sgstValue, igstValue: b.igstValue, cessValue: b.cessValue, otherValue: b.otherValue, totInvValue: b.totInvValue })) {
+    for (const [name, value] of Object.entries({ totalValue: b.totalValue, cgstValue: b.cgstValue, sgstValue: b.sgstValue, igstValue: b.igstValue, cessValue: b.cessValue, totInvValue: b.totInvValue })) {
       if (!Number.isFinite(value) || value < 0) errors.push(\`\${tag}: \${name} must be a non-negative number.\`);
     }
+    if (!Number.isFinite(b.otherValue)) errors.push(`${tag}: otherValue must be a finite number.`);
     if (b.transMode === '1' && !b.vehicleNo && !b.transporterId) errors.push(\`\${tag}: road mode requires a vehicle number or transporter ID.\`);
     if (b.transMode !== '1' && (!b.transDocNo || !b.transDocDate)) errors.push(\`\${tag}: rail, air and ship modes require transport document number and date.\`);
   });
