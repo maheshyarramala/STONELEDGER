@@ -317,6 +317,23 @@ export function getSalesInvoiceCreditDebitAdjustments(
   };
 }
 
+/** Effective receivable after posted credit/debit notes, before receipts or advances. */
+export function getSalesInvoiceAdjustedTotal(
+  invoice: SalesInvoice,
+  allSalesInvoices: SalesInvoice[]
+): number {
+  const adjustment = getSalesInvoiceCreditDebitAdjustments(invoice.uid, allSalesInvoices);
+  return roundCurrency(Math.max(0, invoice.totalAmount + adjustment.netAdjustment));
+}
+
+/** Outstanding customer receivable after posted notes and receipts already allocated to the invoice. */
+export function getSalesInvoiceAdjustedOutstanding(
+  invoice: SalesInvoice,
+  allSalesInvoices: SalesInvoice[]
+): number {
+  return roundCurrency(Math.max(0, getSalesInvoiceAdjustedTotal(invoice, allSalesInvoices) - (invoice.receivedAmount ?? 0)));
+}
+
 // ============================================================
 // UNIFIED EXPENSES (SINGLE SOURCE OF TRUTH — NO DOUBLE-COUNT)
 // ============================================================
