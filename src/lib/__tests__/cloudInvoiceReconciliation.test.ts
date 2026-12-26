@@ -288,4 +288,51 @@ describe("cloud invoice reconciliation", () => {
     const issues = reconcileCloudInvoices({ salesInvoices: [sales()], purchaseInvoices: [], payments: [active], advanceAllocations: [], advances: [], paymentAllocations: [allocation] });
     expect(issues.some((issue) => issue.id === "invoice-allocation-reversal-audit:" + allocation.uid && issue.severity === "warning")).toBe(true);
   });
+
+  it("reconciles customer and supplier advance balances against active invoice allocations", () => {
+    const customerAdvance = { uid: "adv-cust", advanceNumber: "ADV-C", partyType: "customer", partyUid: "cust-1", direction: "received", originalAmount: 500, adjustedAmount: 200, availableBalance: 300, status: "partially_adjusted" } as AdvanceRecord;
+    const supplierAdvance = { uid: "adv-sup", advanceNumber: "ADV-S", partyType: "supplier", partyUid: "sup-1", direction: "paid", originalAmount: 400, adjustedAmount: 100, availableBalance: 300, status: "partially_adjusted" } as AdvanceRecord;
+    const allocations = [
+      { uid: "aa-cust", advanceUid: customerAdvance.uid, advanceNumber: customerAdvance.advanceNumber, partyType: "customer", partyUid: "cust-1", targetType: "sales_invoice", targetUid: "si-1", allocatedAmount: 200, status: "active" },
+      { uid: "aa-sup", advanceUid: supplierAdvance.uid, advanceNumber: supplierAdvance.advanceNumber, partyType: "supplier", partyUid: "sup-1", targetType: "purchase_invoice", targetUid: "pi-1", allocatedAmount: 100, status: "active" },
+    ] as AdvanceAllocationRecord[];
+    const issues = reconcileCloudInvoices({ salesInvoices: [sales({ receivedAmount: 200, balanceDue: 800 })], purchaseInvoices: [purchase({ paidAmount: 100, balanceDue: 900 })], payments: [], advances: [customerAdvance, supplierAdvance], advanceAllocations: allocations });
+    expect(issues.filter(x => x.id.startsWith("advance-"))).toEqual([]);
+  });
+
+  it("flags advance allocation party, direction, target and duplicate mismatches", () => {
+    const advance = { uid: "adv-invalid", advanceNumber: "ADV-I", partyType: "customer", partyUid: "cust-1", direction: "paid", originalAmount: 500, adjustedAmount: 200, availableBalance: 300, status: "partially_adjusted" } as AdvanceRecord;
+    const rows = [
+      { uid: "aa-invalid-1", advanceUid: advance.uid, advanceNumber: advance.advanceNumber, partyType: "supplier", partyUid: "sup-1", targetType: "sales_invoice", targetUid: "si-1", allocatedAmount: 100, status: "active" },
+      { uid: "aa-invalid-2", advanceUid: advance.uid, advanceNumber: advance.advanceNumber, partyType: "customer", partyUid: "cust-1", targetType: "sales_invoice", targetUid: "si-1", allocatedAmount: 100, status: "active" },
+      { uid: "aa-invalid-3", advanceUid: advance.uid, advanceNumber: advance.advanceNumber, partyType: "customer", partyUid: "cust-1", targetType: "purchase_invoice", targetUid: "pi-1", allocatedAmount: 100, status: "active" },
+      { uid: "aa-invalid-4", advanceUid: advance.uid, advanceNumber: advance.advanceNumber, partyType: "customer", partyUid: "cust-1", targetType: "sales_invoice", targetUid: "missing", allocatedAmount: 100, status: "active" },
+    ] as AdvanceAllocationRecord[];
+    const issues = reconcileCloudInvoices({ salesInvoices: [sales()], purchaseInvoices: [purchase()], payments: [], advances: [advance], advanceAllocations: rows });
+    expect(issues.some(x => x.id === "advance-allocation-source-party:aa-invalid-1")).toBe(true);
+    expect(issues.some(x => x.id === "advance-party:aa-invalid-1")).toBe(true);
+    expect(issues.some(x => x.id === "advance-party:aa-invalid-3")).toBe(true);
+    expect(issues.some(x => x.id === "advance-target:aa-invalid-4")).toBe(true);
+    expect(issues.some(x => x.id === "advance-duplicate-allocation:adv-invalid:sales_invoice:si-1")).toBe(true);
+  });
+
+  it("detects advance over-allocation, stale balances and active rows on terminal advances", () => {
+    const over = { uid: "adv-over", advanceNumber: "ADV-O", partyType: "supplier", partyUid: "sup-1", direction: "paid", originalAmount: 100, adjustedAmount: 150, availableBalance: 0, status: "fully_adjusted" } as AdvanceRecord;
+    const terminal = { uid: "adv-terminal", advanceNumber: "ADV-T", partyType: "customer", partyUid: "cust-1", direction: "received", originalAmount: 100, adjustedAmount: 100, availableBalance: 0, status: "reversed" } as AdvanceRecord;
+    const rows = [
+      { uid: "aa-over-1", advanceUid: over.uid, advanceNumber: over.advanceNumber, partyType: "supplier", partyUid: "sup-1", targetType: "purchase_invoice", targetUid: "pi-1", allocatedAmount: 100, status: "active" },
+      { uid: "aa-over-2", advanceUid: over.uid, advanceNumber: over.advanceNumber, partyType: "supplier", partyUid: "sup-1", targetType: "purchase_invoice", targetUid: "pi-2", allocatedAmount: 50, status: "active" },
+      { uid: "aa-terminal", advanceUid: terminal.uid, advanceNumber: terminal.advanceNumber, partyType: "customer", partyUid: "cust-1", targetType: "sales_invoice", targetUid: "si-1", allocatedAmount: 100, status: "active" },
+    ] as AdvanceAllocationRecord[];
+    const issues = reconcileCloudInvoices({ salesInvoices: [sales()], purchaseInvoices: [purchase()], payments: [], advances: [over, terminal], advanceAllocations: rows });
+    expect(issues.some(x => x.id === "advance-overallocated:" + over.uid)).toBe(true);
+    expect(issues.some(x => x.id === "advance-balance-drift:" + over.uid)).toBe(true);
+    expect(issues.some(x => x.id === "advance-terminal-active-allocations:" + terminal.uid)).toBe(true);
+  });
+
+  it("warns for reversed advance allocations without reversal audit details", () => {
+    const row = { uid: "aa-reversed-audit", advanceUid: "adv-old", advanceNumber: "ADV-OLD", partyType: "customer", partyUid: "cust-1", targetType: "sales_invoice", targetUid: "si-1", allocatedAmount: 50, status: "reversed" } as AdvanceAllocationRecord;
+    const issues = reconcileCloudInvoices({ salesInvoices: [sales()], purchaseInvoices: [], payments: [], advances: [], advanceAllocations: [row] });
+    expect(issues.some(x => x.id === "advance-allocation-reversal-audit:" + row.uid && x.severity === "warning")).toBe(true);
+  });
 });
