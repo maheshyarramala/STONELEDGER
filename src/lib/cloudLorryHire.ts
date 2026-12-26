@@ -1,0 +1,85 @@
+/**
+ * Cloud Lorry Hire repository. Voucher, sequence, trip cost snapshot, relation and
+ * audit event are committed atomically. Payment/advance settlement is handled by
+ * cloudFinance.ts against the same lorryHires collection.
+ */
+import type { AuditLogEntry, DocumentRelation, DocumentSequence, DocumentSequenceHistoryEntry, FreightCalculationMethod, LorryHireRecord, Transporter, Vehicle, Driver, Trip } from "../db/types";
+import { applyCloudBatch, listAllCloudRecords, type CloudBatchOperation, type CloudRecord } from "./cloudData";
+import { calculateFreightBreakdown } from "./transport";
+import { formatDocumentNumber, getFinancialYear, roundCurrency, roundWeight } from "./format";
+
+const uid=(prefix:string)=>prefix+"_"+crypto.randomUUID().replace(/-/g,"");
+const audit=(entityUid:string,action:AuditLogEntry["action"],summary:string):AuditLogEntry=>({uid:uid("audit"),timestamp:new Date().toISOString(),entityType:"lorryHire",entityUid,action,summary});
+export type CloudLorryHire=CloudRecord<LorryHireRecord>;
+export async function loadCloudLorryHires():Promise<CloudLorryHire[]>{
+ const rows=await listAllCloudRecords<LorryHireRecord>("lorryHires");
+ return rows.sort((a,b)=>b.record.hireDate.localeCompare(a.record.hireDate));
+}
+export interface SaveCloudLorryHireInput {
+ hireDate:string;tripUid?:string;transporterUid?:string;vehicleUid?:string;vehicleNumberFallback?:string;
+ driverUid?:string;driverNameFallback?:string;driverMobileFallback?:string;originLocation:string;destinationLocation:string;
+ quantity:number;unit?:string;distanceKm?:number;freightMethod:FreightCalculationMethod;freightRate:number;
+ loadingCharges?:number;unloadingCharges?:number;waitingCharges?:number;otherExpenses?:number;advancePaid?:number;
+ freightGstApplicable?:boolean;freightGstTreatment?:"none"|"rcm"|"forward_charge";freightGstRatePercent?:number|null;notes?:string;
+}
+export async function saveCloudLorryHire(input:SaveCloudLorryHireInput):Promise<LorryHireRecord>{
+ if(!input.hireDate)throw new Error("Enter the hire date.");
+ if(!Number.isFinite(input.quantity)||input.quantity<0)throw new Error("Quantity must be a valid non-negative number.");
+ const [trips,transporters,vehicles,drivers,sequences,hires]=await Promise.all([
+  listAllCloudRecords<Trip>("trips"),listAllCloudRecords<Transporter>("transporters"),listAllCloudRecords<Vehicle>("vehicles"),
+  listAllCloudRecords<Driver>("drivers"),listAllCloudRecords<DocumentSequence>("documentSequences"),listAllCloudRecords<LorryHireRecord>("lorryHires")
+ ]);
+ const tripRow=trips.find(x=>x.uid===input.tripUid),transporter=transporters.find(x=>x.uid===input.transporterUid)?.record;
+ const vehicle=vehicles.find(x=>x.uid===input.vehicleUid)?.record,driver=drivers.find(x=>x.uid===input.driverUid)?.record;
+ if(input.tripUid&&!tripRow)throw new Error("Selected trip was not found in the cloud.");
+ const trip=tripRow?.record;
+ if(trip?.status==="cancelled")throw new Error("Cannot attach a Lorry Hire voucher to a cancelled trip.");
+ if(input.transporterUid&&!transporter)throw new Error("Selected transporter was not found in the cloud.");
+ if(input.vehicleUid&&!vehicle)throw new Error("Selected vehicle was not found in the cloud.");
+ if(input.driverUid&&!driver)throw new Error("Selected driver was not found in the cloud.");
+ const vehicleNumber=(vehicle?.registrationNumber||(input.vehicleNumberFallback??"").trim()).toUpperCase();
+ if(!vehicleNumber)throw new Error("Select a vehicle or enter a vehicle registration number.");
+ const financialYear=getFinancialYear(input.hireDate),sequenceKey="lorry_hire_voucher::"+financialYear;
+ const seqRow=sequences.find(x=>x.uid===sequenceKey||x.record.key===sequenceKey);
+ const cfg=seqRow?.record??{prefix:"SL-LHV",padding:4,includeFY:true,separator:"/"};
+ const sequenceValue=(seqRow?.record.currentValue??0)+1;
+ const voucherNumber=formatDocumentNumber({prefix:cfg.prefix,financialYear,sequence:sequenceValue,padding:cfg.padding,includeFY:cfg.includeFY,separator:cfg.separator});
+ if(hires.some(x=>x.record.voucherNumber===voucherNumber))throw new Error("Voucher number already exists. Refresh and try again.");
+ const calc=calculateFreightBreakdown({method:input.freightMethod,rate:input.freightRate,quantity:input.quantity,unit:input.unit??"MT",distanceKm:input.distanceKm,loadingCharges:input.loadingCharges,unloadingCharges:input.unloadingCharges,waitingCharges:input.waitingCharges,otherExpenses:input.otherExpenses,advancePaid:input.advancePaid,freightGstApplicable:input.freightGstApplicable,freightGstTreatment:input.freightGstTreatment,freightGstRatePercent:input.freightGstRatePercent});
+ const now=new Date().toISOString(),record:LorryHireRecord={
+  uid:uid("lhv"),createdAt:now,updatedAt:now,voucherNumber,financialYear,hireDate:input.hireDate,
+  tripUid:trip?.uid,tripNumber:trip?.tripNumber,transporterUid:transporter?.uid,
+  transporterNameSnapshot:transporter?.name??"Direct / Market Lorry",vehicleUid:vehicle?.uid,vehicleNumberSnapshot:vehicleNumber,
+  driverUid:driver?.uid,driverNameSnapshot:driver?.name??(input.driverNameFallback??"").trim(),
+  driverMobileSnapshot:driver?.mobile??(input.driverMobileFallback??"").trim(),originLocation:input.originLocation.trim(),
+  destinationLocation:input.destinationLocation.trim(),quantity:roundWeight(input.quantity),unit:input.unit??"MT",
+  distanceKm:input.distanceKm,freightMethod:input.freightMethod,freightRate:roundCurrency(input.freightRate),
+  agreedFreight:calc.agreedFreight,loadingCharges:roundCurrency(Math.max(0,input.loadingCharges??0)),
+  unloadingCharges:roundCurrency(Math.max(0,input.unloadingCharges??0)),waitingCharges:roundCurrency(Math.max(0,input.waitingCharges??0)),
+  otherExpenses:roundCurrency(Math.max(0,input.otherExpenses??0)),totalPayableBeforeTax:calc.totalPayableBeforeTax,
+  freightGstApplicable:Boolean(input.freightGstApplicable),freightGstTreatment:input.freightGstApplicable?input.freightGstTreatment??"none":"none",
+  freightGstRatePercent:input.freightGstApplicable?input.freightGstRatePercent??null:null,freightGstAmount:calc.freightGstAmount,
+  grandTotalPayable:calc.grandTotalPayable,advancePaid:calc.advancePaid,balancePayable:calc.balancePayable,
+  paymentStatus:calc.paymentStatus,linkedPurchaseOrderUid:trip?.purchaseOrderUid,linkedSalesOrderUid:trip?.salesOrderUid,
+  notes:(input.notes??"").trim(),status:"confirmed"
+ };
+ const history:DocumentSequenceHistoryEntry={uid:uid("seqh"),sequenceKey,documentType:"lorry_hire_voucher",financialYear,sequenceValue,documentNumber:voucherNumber,entityUid:record.uid,event:"allocated",note:"Allocated "+voucherNumber,timestamp:now};
+ const ops:CloudBatchOperation[]=[
+  {action:"create",table:"lorryHires",uid:record.uid,record:{...record},expectedRevision:0},
+  {action:"create",table:"documentSequenceHistory",uid:history.uid,record:{...history},expectedRevision:0},
+  {action:"create",table:"auditLogs",uid:uid("audit"),record:{...audit(record.uid,"create","Created Lorry Hire Voucher "+voucherNumber+" for "+vehicleNumber+"; payable ₹"+record.grandTotalPayable.toFixed(2)+".")},expectedRevision:0}
+ ];
+ if(tripRow){
+  const totalTripExpenses=roundCurrency(record.agreedFreight+record.loadingCharges+record.unloadingCharges+record.waitingCharges+record.otherExpenses);
+  const updatedTrip:Trip={...trip!,freightAmount:record.agreedFreight,loadingExpenses:record.loadingCharges,unloadingExpenses:record.unloadingCharges,waitingCharges:record.waitingCharges,otherExpenses:record.otherExpenses,totalTripExpenses,lorryHireUid:record.uid,updatedAt:now};
+  ops.push({action:"update",table:"trips",uid:tripRow.uid,record:updatedTrip,expectedRevision:tripRow.revision});
+  const relation:DocumentRelation={uid:uid("rel"),sourceType:"trip",sourceUid:trip!.uid,sourceNumber:trip!.tripNumber,targetType:"lorry_hire",targetUid:record.uid,targetNumber:voucherNumber,relationType:"trip_to_lorry_hire",createdAt:now};
+  ops.push({action:"create",table:"documentRelations",uid:relation.uid,record:relation,expectedRevision:0});
+  ops.push({action:"create",table:"auditLogs",uid:uid("audit"),record:{...audit(trip!.uid,"update","Linked Lorry Hire Voucher "+voucherNumber+"; trip freight and expenses updated.")},expectedRevision:0});
+ }
+ const nextSeq:DocumentSequence={...(seqRow?.record??{key:sequenceKey,prefix:"SL-LHV",padding:4,includeFY:true,separator:"/",currentValue:0}),uid:sequenceKey,key:sequenceKey,currentValue:sequenceValue,updatedAt:now};
+ if(seqRow)ops.push({action:"update",table:"documentSequences",uid:seqRow.uid,record:nextSeq,expectedRevision:seqRow.revision});
+ else ops.push({action:"create",table:"documentSequences",uid:sequenceKey,record:nextSeq,expectedRevision:0});
+ await applyCloudBatch(ops);
+ return record;
+}
