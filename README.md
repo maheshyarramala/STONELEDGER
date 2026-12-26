@@ -1,8 +1,8 @@
 # STONELEDGER
 
-**Every Trip. Every Invoice. Every Rupee.**
+**Every Trip. Every Invoice. Every Rupee.**\n\n> **Feature branch preview:** This branch is the in-progress online migration. It adds Cloudflare D1/authentication foundations, but the ERP modules still use the original local database. Do not use this preview for live business records. The production `main` branch remains unchanged.
 
-Offline-first Indian limestone supply, GST billing, transport, E-Way Bill preparation, and business accounting ERP built for small GST-registered businesses supplying limestone from factories to poultry farms.
+Indian limestone supply, GST billing, transport, E-Way Bill preparation, and business accounting ERP built for small GST-registered businesses supplying limestone from factories to poultry farms.
 
 ---
 

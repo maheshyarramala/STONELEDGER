@@ -1,16 +1,18 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { Ban, Eye, FileText, Lock, Plus, Trash2 } from 'lucide-react';
-import { createUid, db } from '@/src/db/database';
+import { createUid } from '@/src/db/database';
+import { getDocumentStatusLabel } from '@/src/db/invoices';
 import {
-  cancelSalesDocument,
-  deleteSalesDocumentDraft,
-  finalizeAdjustmentNote,
-  getDocumentStatusLabel,
-  getOriginalInvoiceAdjustedTotals,
-  saveAdjustmentNoteDraft,
-} from '@/src/db/invoices';
+  cancelCloudAdjustmentNote,
+  deleteCloudAdjustmentDraft,
+  finalizeCloudAdjustmentNote,
+  getCloudOriginalInvoiceAdjustedTotals,
+  loadCloudAdjustmentNotes,
+  saveCloudAdjustmentNoteDraft,
+  type CloudAdjustmentNote,
+} from '@/src/lib/cloudAdjustmentNotes';
+import { listAllCloudRecords } from '@/src/lib/cloudData';
 import type {
   AppSettings,
   AuditLogEntry,
@@ -83,26 +85,48 @@ export function AdjustmentNotesPanel({
   const [previewFile, setPreviewFile] = React.useState('');
   const [previewBytes, setPreviewBytes] = React.useState<Uint8Array | null>(null);
 
-  const allNotes = useLiveQuery(async (): Promise<SalesInvoice[]> => {
-    const [credits, debits] = await Promise.all([
-      db.salesInvoices.where('documentKind').equals('credit_note').toArray(),
-      db.salesInvoices.where('documentKind').equals('debit_note').toArray(),
-    ]);
-    return [...credits, ...debits].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const [noteRows, setNoteRows] = React.useState<CloudAdjustmentNote[]>([]);
+  const [finalizedInvoices, setFinalizedInvoices] = React.useState<SalesInvoice[]>([]);
+  const [detailLogs, setDetailLogs] = React.useState<AuditLogEntry[]>([]);
+  const [cloudLoading, setCloudLoading] = React.useState(true);
+  const [cloudError, setCloudError] = React.useState<string | null>(null);
+
+  const refreshCloudData = React.useCallback(async () => {
+    setCloudError(null);
+    try {
+      const [notes, invoices] = await Promise.all([
+        loadCloudAdjustmentNotes(),
+        listAllCloudRecords<SalesInvoice>('salesInvoices'),
+      ]);
+      setNoteRows(notes);
+      setFinalizedInvoices(invoices.map((row) => row.record).filter((invoice) => invoice.documentKind === 'tax_invoice' && invoice.status !== 'draft' && invoice.status !== 'cancelled').sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate)));
+    } catch (error) {
+      setCloudError(error instanceof Error ? error.message : 'Unable to load adjustment notes from the central database.');
+      throw error;
+    } finally {
+      setCloudLoading(false);
+    }
   }, []);
 
-  const finalizedInvoices = useLiveQuery(async (): Promise<SalesInvoice[]> => {
-    const all = await db.salesInvoices.where('documentKind').equals('tax_invoice').toArray();
-    return all
-      .filter((i) => i.status !== 'draft' && i.status !== 'cancelled')
-      .sort((a, b) => b.invoiceDate.localeCompare(a.invoiceDate));
-  }, []);
+  React.useEffect(() => {
+    void refreshCloudData().catch(() => undefined);
+  }, [refreshCloudData]);
 
-  const detailLogs = useLiveQuery(async (): Promise<AuditLogEntry[]> => {
-    if (!detailDoc) return [];
-    const logs = await db.auditLogs.where('entityUid').equals(detailDoc.uid).toArray();
-    return logs.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+  React.useEffect(() => {
+    let active = true;
+    if (!detailDoc) {
+      setDetailLogs([]);
+      return () => { active = false; };
+    }
+    void listAllCloudRecords<AuditLogEntry>('auditLogs').then((logs) => {
+      if (active) setDetailLogs(logs.map((row) => row.record).filter((row) => row.entityUid === detailDoc.uid).sort((a, b) => b.timestamp.localeCompare(a.timestamp)));
+    }).catch((error) => {
+      if (active) toast.error(error instanceof Error ? error.message : 'Unable to load cloud audit history.');
+    });
+    return () => { active = false; };
   }, [detailDoc?.uid]);
+
+  const allNotes = React.useMemo(() => noteRows.map((row) => row.record), [noteRows]);
 
   const filtered = React.useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -142,7 +166,7 @@ export function AdjustmentNotesPanel({
       setLines([]);
       return;
     }
-    const adj = await getOriginalInvoiceAdjustedTotals(inv.uid);
+    const adj = await getCloudOriginalInvoiceAdjustedTotals(inv.uid);
     setExistingCredits(adj.creditTotal);
     setLines(
       inv.items.map((item) => ({
@@ -177,7 +201,7 @@ export function AdjustmentNotesPanel({
   const handleSave = async () => {
     setBusy(true);
     try {
-      const saved = await saveAdjustmentNoteDraft({
+      const saved = await saveCloudAdjustmentNoteDraft({
         documentKind,
         originalInvoiceUid,
         invoiceDate,
@@ -186,6 +210,7 @@ export function AdjustmentNotesPanel({
         lines,
         notes,
       });
+      await refreshCloudData();
       toast.success(`Saved draft ${saved.invoiceNumber} linked to ${saved.originalInvoiceNumber}`);
       setFormOpen(false);
     } catch (err) {
@@ -196,13 +221,16 @@ export function AdjustmentNotesPanel({
   };
 
   const handleFinalize = async () => {
-    if (!finalizeTarget?.id) return;
+    if (!finalizeTarget?.uid) return;
     setBusy(true);
     try {
-      const fin = await finalizeAdjustmentNote(finalizeTarget.id);
+      const current = noteRows.find((row) => row.uid === finalizeTarget.uid);
+      if (!current) throw new Error('Adjustment note is no longer available in the central database. Refresh and try again.');
+      const fin = await finalizeCloudAdjustmentNote(current);
+      await refreshCloudData();
       toast.success(`Finalized ${fin.invoiceNumber}. Original invoice remained unchanged.`);
       setFinalizeTarget(null);
-      if (detailDoc?.id === fin.id) setDetailDoc(fin);
+      if (detailDoc?.uid === fin.uid) setDetailDoc(fin);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to finalize note.');
     } finally {
@@ -211,14 +239,17 @@ export function AdjustmentNotesPanel({
   };
 
   const handleCancel = async () => {
-    if (!cancelTarget?.id) return;
+    if (!cancelTarget?.uid) return;
     setBusy(true);
     try {
-      const updated = await cancelSalesDocument(cancelTarget.id, cancelReason);
+      const current = noteRows.find((row) => row.uid === cancelTarget.uid);
+      if (!current) throw new Error('Adjustment note is no longer available in the central database. Refresh and try again.');
+      const updated = await cancelCloudAdjustmentNote(current, cancelReason);
+      await refreshCloudData();
       toast.success(`Cancelled ${updated.invoiceNumber}. Number preserved.`);
       setCancelTarget(null);
       setCancelReason('');
-      if (detailDoc?.id === updated.id) setDetailDoc(updated);
+      if (detailDoc?.uid === updated.uid) setDetailDoc(updated);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to cancel note.');
     } finally {
@@ -227,12 +258,15 @@ export function AdjustmentNotesPanel({
   };
 
   const handleDelete = async () => {
-    if (!deleteTarget?.id) return;
+    if (!deleteTarget?.uid) return;
     setBusy(true);
     try {
-      await deleteSalesDocumentDraft(deleteTarget.id);
+      const current = noteRows.find((row) => row.uid === deleteTarget.uid);
+      if (!current) throw new Error('Adjustment note is no longer available in the central database. Refresh and try again.');
+      await deleteCloudAdjustmentDraft(current);
+      await refreshCloudData();
       toast.success(`Deleted draft ${deleteTarget.invoiceNumber}`);
-      if (detailDoc?.id === deleteTarget.id) setDetailDoc(null);
+      if (detailDoc?.uid === deleteTarget.uid) setDetailDoc(null);
       setDeleteTarget(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete draft.');
@@ -262,6 +296,13 @@ export function AdjustmentNotesPanel({
 
   return (
     <div className="space-y-4">
+      {cloudError && (
+        <div className="flex flex-col gap-3 rounded-md border border-destructive/40 p-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+          <span className="text-destructive">{cloudError}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void refreshCloudData().catch(() => undefined)}>Retry cloud connection</Button>
+        </div>
+      )}
+      {cloudLoading && <p className="text-sm text-muted-foreground">Loading adjustment notes from the central database…</p>}
       <div className="rounded-md border border-border bg-muted/40 px-4 py-2.5 text-xs text-muted-foreground">
         Credit Notes and Debit Notes are issued as <strong>separate linked documents</strong>. The
         original finalized Tax Invoice is never modified.

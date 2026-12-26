@@ -1,5 +1,4 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import {
   Plus,
@@ -12,13 +11,7 @@ import {
   Truck,
   ArrowLeft,
 } from 'lucide-react';
-import { createUid, db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
 import {
-  changeSalesOrderStatus,
-  deleteSalesOrder,
-  recordSalesDelivery,
-  saveSalesOrder,
 } from '@/src/db/orders';
 import type {
   AppSettings,
@@ -28,6 +21,12 @@ import type {
   OrderStatus,
   SalesOrder,
   TransactionModel,
+  BusinessProfile,
+  Customer,
+  Product,
+  PurchaseOrder,
+  ExpenseRecord,
+  Supplier,
 } from '@/src/db/types';
 import {
   formatDateIN,
@@ -44,6 +43,18 @@ import {
   type PricingLineInput,
 } from '@/src/lib/pricing';
 import { computeQuantitySummary } from '@/src/lib/quantity';
+import { OrderExpenseSummaryCard } from './OrderExpenseSummary';
+import { listAllCloudRecords } from '@/src/lib/cloudData';
+import {
+  changeCloudSalesOrderStatus,
+  deleteCloudSalesOrder,
+  loadCloudOrderAudit,
+  loadCloudOrderFulfillments,
+  loadCloudPurchaseOrders,
+  recordCloudSalesDelivery,
+  type CloudSalesOrder,
+} from '@/src/lib/cloudOrders';
+import { loadCloudSalesOrderRecords, saveCloudSalesOrder } from '@/src/lib/cloudSalesOrders';
 import { generateSalesOrderPdf, generateSalesSummaryPdf } from '@/src/lib/pdf/orderPdf';
 import { ConfirmDialog } from '@/src/components/shared/ConfirmDialog';
 import { OrderDocumentPreviewModal } from '@/src/components/shared/OrderDocumentPreviewModal';
@@ -92,18 +103,52 @@ const MODEL_LABELS: Record<TransactionModel, string> = {
 };
 
 export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
-  const salesOrders = useLiveQuery(
-    async () => {
-      const rows = await db.salesOrders.toArray();
-      return rows.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
-    },
-    []
-  );
-  const purchaseOrders = useLiveQuery(() => db.purchaseOrders.toArray(), []);
-  const customers = useLiveQuery(() => db.customers.orderBy('legalName').toArray(), []);
-  const suppliers = useLiveQuery(() => db.suppliers.orderBy('factoryName').toArray(), []);
-  const products = useLiveQuery(() => db.products.orderBy('name').toArray(), []);
-  const businessProfile = useLiveQuery(() => getActiveBusinessProfile(db), []);
+  const [salesOrders, setSalesOrders] = React.useState<SalesOrder[]>();
+  const [purchaseOrders, setPurchaseOrders] = React.useState<PurchaseOrder[]>([]);
+  const [customers, setCustomers] = React.useState<Customer[]>([]);
+  const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
+  const [products, setProducts] = React.useState<Product[]>([]);
+  const [businessProfile, setBusinessProfile] = React.useState<BusinessProfile>();
+  const [cloudExpenses, setCloudExpenses] = React.useState<ExpenseRecord[]>([]);
+  const [cloudOrderRows, setCloudOrderRows] = React.useState<CloudSalesOrder[]>([]);
+  const [dataLoading, setDataLoading] = React.useState(true);
+  const [dataError, setDataError] = React.useState<string | null>(null);
+
+  const refreshCloudData = React.useCallback(async () => {
+    setDataError(null);
+    try {
+      const [orders, purchaseRows, customerRows, supplierRows, productRows, profileRows, expenseRows] = await Promise.all([
+        loadCloudSalesOrderRecords(),
+        loadCloudPurchaseOrders(),
+        listAllCloudRecords<Customer>('customers'),
+        listAllCloudRecords<Supplier>('suppliers'),
+        listAllCloudRecords<Product>('products'),
+        listAllCloudRecords<BusinessProfile>('businessProfiles'),
+        listAllCloudRecords<ExpenseRecord>('expenses'),
+      ]);
+      setCloudOrderRows(orders);
+      setCloudExpenses(expenseRows.map((row) => row.record));
+      setSalesOrders(orders.map((row) => row.record));
+      setPurchaseOrders(purchaseRows.map((row) => row.record));
+      setCustomers(customerRows.map((row) => row.record).sort((a, b) => a.legalName.localeCompare(b.legalName)));
+      setSuppliers(supplierRows.map((row) => row.record).sort((a, b) => a.factoryName.localeCompare(b.factoryName)));
+      setProducts(productRows.map((row) => row.record).sort((a, b) => a.name.localeCompare(b.name)));
+      const profiles = profileRows.map((row) => row.record);
+      setBusinessProfile(
+        profiles.filter((profile) => profile.isActive).sort((a, b) => (b.version ?? 1) - (a.version ?? 1))[0]
+        ?? profiles.sort((a, b) => (b.version ?? 1) - (a.version ?? 1))[0]
+      );
+    } catch (error) {
+      setDataError(error instanceof Error ? error.message : 'Unable to load cloud sales-order data.');
+      throw error;
+    } finally {
+      setDataLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void refreshCloudData().catch(() => undefined);
+  }, [refreshCloudData]);
 
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<'all' | OrderStatus>('all');
@@ -168,23 +213,28 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
     [salesOrders, selectedOrderUid]
   );
 
-  const selectedOrderFulfillments = useLiveQuery(async (): Promise<OrderFulfillment[]> => {
-    if (!selectedOrderUid) return [];
-    const rows = await db.orderFulfillments
-      .where('orderUid')
-      .equals(selectedOrderUid)
-      .toArray();
-    return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }, [selectedOrderUid]);
+  const [selectedOrderFulfillments, setSelectedOrderFulfillments] = React.useState<OrderFulfillment[]>([]);
+  const [selectedOrderAudit, setSelectedOrderAudit] = React.useState<AuditLogEntry[]>([]);
 
-  const selectedOrderAudit = useLiveQuery(async (): Promise<AuditLogEntry[]> => {
-    if (!selectedOrderUid) return [];
-    const rows = await db.auditLogs
-      .where('entityUid')
-      .equals(selectedOrderUid)
-      .toArray();
-    return rows.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-  }, [selectedOrderUid]);
+  React.useEffect(() => {
+    let active = true;
+    if (!selectedOrderUid) {
+      setSelectedOrderFulfillments([]);
+      setSelectedOrderAudit([]);
+      return;
+    }
+    Promise.all([loadCloudOrderFulfillments(selectedOrderUid), loadCloudOrderAudit(selectedOrderUid)])
+      .then(([fulfillments, audit]) => {
+        if (active) {
+          setSelectedOrderFulfillments(fulfillments);
+          setSelectedOrderAudit(audit);
+        }
+      })
+      .catch((error) => {
+        if (active) toast.error(error instanceof Error ? error.message : 'Unable to load order history.');
+      });
+    return () => { active = false; };
+  }, [selectedOrderUid, salesOrders]);
 
   const shipToCustomer = React.useMemo(() => {
     const targetUid = shipToPartyUid || customerUid;
@@ -328,8 +378,7 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
 
     setSaving(true);
     try {
-      const saved = await saveSalesOrder({
-        id: editingOrder?.id,
+      const saved = await saveCloudSalesOrder({
         orderDate,
         expectedDeliveryDate,
         transactionModel,
@@ -356,7 +405,8 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
         notes,
         specialInstructions,
         status: targetStatus,
-      });
+      }, editingOrder ? cloudOrderRows.find((row) => row.record.uid === editingOrder.uid) : undefined);
+      await refreshCloudData();
       toast.success(
         editingOrder
           ? `Updated SO ${saved.orderNumber}.`
@@ -380,7 +430,7 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
     setDeliveryNotes('');
     setDeliveryOverride(false);
     setDeliveryOverrideReason('');
-    setDeliveryIdempotencyKey(createUid('idem_dlv'));
+    setDeliveryIdempotencyKey('idem_dlv_' + crypto.randomUUID().replace(/-/g, ''));
     const map: Record<string, { qty: number; short: number }> = {};
     so.items.forEach((item) => {
       map[item.id] = { qty: 0, short: 0 };
@@ -399,7 +449,9 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
         quantity: deliveryQtyMap[item.id]?.qty ?? 0,
         shortQuantity: deliveryQtyMap[item.id]?.short ?? 0,
       }));
-      const result = await recordSalesDelivery({
+      const current = cloudOrderRows.find((row) => row.record.uid === selectedOrder.uid);
+      if (!current) throw new Error('This sales order is no longer available in the cloud. Refresh and retry.');
+      const result = await recordCloudSalesDelivery(current, {
         orderUid: selectedOrder.uid,
         idempotencyKey: deliveryIdempotencyKey,
         eventDate: deliveryDate,
@@ -412,6 +464,7 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
         overrideReason: deliveryOverrideReason,
         notes: deliveryNotes,
       });
+      await refreshCloudData();
       toast.success(
         `Recorded delivery ${result.fulfillment.referenceNumber}. Remaining: ${result.order.remainingQuantity}.`
       );
@@ -560,7 +613,10 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
                 size="sm"
                 onClick={async () => {
                   try {
-                    await changeSalesOrderStatus(selectedOrder.id!, 'confirmed');
+                    const current = cloudOrderRows.find((row) => row.record.uid === selectedOrder.uid);
+                    if (!current) throw new Error('Sales order is no longer available. Refresh and retry.');
+                    await changeCloudSalesOrderStatus(current, 'confirmed');
+                    await refreshCloudData();
                     toast.success(`Confirmed SO ${selectedOrder.orderNumber}.`);
                   } catch (err) {
                     toast.error(err instanceof Error ? err.message : 'Unable to confirm order.');
@@ -591,6 +647,8 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
             )}
           </div>
         </div>
+
+        <OrderExpenseSummaryCard order={selectedOrder} expenses={cloudExpenses} orderType="sales" />
 
         {/* Quantity Progress + Estimated Margin */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
@@ -1035,13 +1093,12 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
           confirmLabel="Confirm Cancel"
           destructive
           onConfirm={async () => {
-            if (!cancelTarget?.id) return;
+            if (!cancelTarget) return;
             try {
-              await changeSalesOrderStatus(
-                cancelTarget.id,
-                'cancelled',
-                'Cancelled from SO detail view'
-              );
+              const current = cloudOrderRows.find((row) => row.record.uid === cancelTarget.uid);
+              if (!current) throw new Error('Sales order is no longer available. Refresh and retry.');
+              await changeCloudSalesOrderStatus(current, 'cancelled', 'Cancelled from SO detail view');
+              await refreshCloudData();
               toast.success(`Cancelled SO ${cancelTarget.orderNumber}.`);
               setCancelTarget(null);
             } catch (err) {
@@ -1055,6 +1112,19 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
 
   return (
     <div className="space-y-6">
+      {dataError && (
+        <Card>
+          <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+            <p className="text-sm text-destructive">{dataError}</p>
+            <Button type="button" variant="outline" size="sm" onClick={() => void refreshCloudData().catch(() => undefined)}>
+              Retry cloud connection
+            </Button>
+          </CardContent>
+        </Card>
+      )}
+      {dataLoading && (
+        <div className="text-sm text-muted-foreground">Loading Sales Orders from the central database…</div>
+      )}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="space-y-1">
           <p className="text-xs font-medium text-muted-foreground">
@@ -1651,9 +1721,12 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
         confirmLabel="Delete"
         destructive
         onConfirm={async () => {
-          if (!deleteTarget?.id) return;
+          if (!deleteTarget) return;
           try {
-            await deleteSalesOrder(deleteTarget.id);
+            const current = cloudOrderRows.find((row) => row.record.uid === deleteTarget.uid);
+            if (!current) throw new Error('Sales order is no longer available. Refresh and retry.');
+            await deleteCloudSalesOrder(current);
+            await refreshCloudData();
             toast.success(`Deleted SO ${deleteTarget.orderNumber}.`);
             setDeleteTarget(null);
           } catch (err) {

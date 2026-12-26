@@ -1,5 +1,4 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import {
   ArrowRightLeft,
@@ -9,24 +8,19 @@ import {
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
-import {
-  applyAdvanceToTarget,
-  recordPayment,
-  reallocatePayment,
-  reverseAdvanceAllocation,
-  reverseOpeningBalance,
-  reversePayment,
-  saveOpeningBalance,
-  type RecordPaymentAllocationInput,
-} from '@/src/db/finance';
+import { loadCloudPaymentWorkspace, recordCloudPayment, reallocateCloudPayment, reverseCloudPayment, applyCloudAdvanceToTarget, reverseCloudAdvanceAllocation, saveCloudOpeningBalance, reverseCloudOpeningBalance, type CloudPaymentAllocationInput } from '@/src/lib/cloudFinance';
 import {
   buildTransporterPayableSummaries,
   isFinalizedPurchaseInvoice,
   isFinalizedSalesInvoice,
   PAYMENT_MODE_LABELS,
   PAYMENT_TYPE_LABELS,
+  isSupplierExpenseEligibleForPayment,
+  getExpenseOutstanding,
+  isLorryHireEligibleForTransporterPayment,
+  getLorryHireOutstanding,
+  getSalesInvoiceAdjustedTotal,
+  getSalesInvoiceAdjustedOutstanding,
 } from '@/src/lib/finance';
 import {
   generateAdvanceStatementPdf,
@@ -87,6 +81,10 @@ interface TargetDocOption {
 export function PaymentsView({ settings }: PaymentsViewProps) {
   const [activeTab, setActiveTab] = React.useState('payments');
   const [search, setSearch] = React.useState('');
+  const [statementTransporterUid, setStatementTransporterUid] = React.useState<string | null>(null);
+  const [statementFrom, setStatementFrom] = React.useState('');
+  const [statementTo, setStatementTo] = React.useState('');
+  const [statementFY, setStatementFY] = React.useState(settings.activeFinancialYear);
 
   // Record Payment Dialog
   const [payOpen, setPayOpen] = React.useState(false);
@@ -112,7 +110,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
   // Reverse Dialog
   const [reverseState, setReverseState] = React.useState<{
     kind: 'payment' | 'advance_alloc' | 'opening_balance';
-    id: number;
+    id: string;
     label: string;
   } | null>(null);
   const [reverseReason, setReverseReason] = React.useState('');
@@ -141,52 +139,35 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
   const [previewFile, setPreviewFile] = React.useState('');
   const [previewBytes, setPreviewBytes] = React.useState<Uint8Array | null>(null);
 
-  const data = useLiveQuery(async () => {
-    const [
-      biz,
-      payments,
-      receipts,
-      advances,
-      advanceAllocations,
-      openingBalances,
-      customers,
-      suppliers,
-      transporters,
-      salesInvoices,
-      purchaseInvoices,
-      lorryHires,
-      expenses,
-    ] = await Promise.all([
-      getActiveBusinessProfile(db),
-      db.payments.orderBy('paymentDate').reverse().toArray(),
-      db.receipts.orderBy('receiptDate').reverse().toArray(),
-      db.advances.orderBy('advanceDate').reverse().toArray(),
-      db.advanceAllocations.orderBy('allocationDate').reverse().toArray(),
-      db.openingBalances.orderBy('effectiveDate').reverse().toArray(),
-      db.customers.toArray(),
-      db.suppliers.toArray(),
-      db.transporters.toArray(),
-      db.salesInvoices.toArray(),
-      db.purchaseInvoices.toArray(),
-      db.lorryHires.toArray(),
-      db.expenses.toArray(),
-    ]);
-    return {
-      biz: biz as BusinessProfile | undefined,
-      payments,
-      receipts,
-      advances,
-      advanceAllocations,
-      openingBalances,
-      customers,
-      suppliers,
-      transporters,
-      salesInvoices,
-      purchaseInvoices,
-      lorryHires,
-      expenses,
-    };
+  const [data, setData] = React.useState<Awaited<ReturnType<typeof loadCloudPaymentWorkspace>> | null>(null);
+  const [cloudLoading, setCloudLoading] = React.useState(true);
+  const [cloudError, setCloudError] = React.useState<string | null>(null);
+  const refreshCloudData = React.useCallback(async () => {
+    setCloudError(null);
+    try { setData(await loadCloudPaymentWorkspace()); }
+    catch (error) { setCloudError(error instanceof Error ? error.message : 'Unable to load payment records from the central database.'); throw error; }
+    finally { setCloudLoading(false); }
   }, []);
+  React.useEffect(() => { void refreshCloudData().catch(() => undefined); }, [refreshCloudData]);
+
+  // Refresh cloud-backed payment balances when this tab regains focus so another
+  // signed-in device's receipts, reversals and advance adjustments become visible.
+  const focusRefreshAt = React.useRef(0);
+  React.useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - focusRefreshAt.current < 3000) return;
+      focusRefreshAt.current = now;
+      void refreshCloudData().catch(() => undefined);
+    };
+    window.addEventListener('focus', refreshWhenVisible);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      window.removeEventListener('focus', refreshWhenVisible);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
+  }, [refreshCloudData]);
 
   const derivedPartyType: PaymentPartyType = React.useMemo(() => {
     if (
@@ -214,50 +195,52 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
       if (!data || !pUid) return [];
       if (pType === 'customer') {
         return data.salesInvoices
-          .filter((i) => i.customerUid === pUid && isFinalizedSalesInvoice(i) && i.balanceDue > 0.01)
+          .filter((i) => i.customerUid === pUid && isFinalizedSalesInvoice(i) && getSalesInvoiceAdjustedOutstanding(i, data.salesInvoices) > 0.01)
           .map((i) => ({
             targetType: 'sales_invoice',
             uid: i.uid,
             number: i.invoiceNumber,
             date: i.invoiceDate,
-            total: i.totalAmount,
-            outstanding: i.balanceDue,
+            total: getSalesInvoiceAdjustedTotal(i, data.salesInvoices),
+            outstanding: getSalesInvoiceAdjustedOutstanding(i, data.salesInvoices),
           }));
       }
       if (pType === 'supplier') {
-        return data.purchaseInvoices
+        const purchaseTargets = data.purchaseInvoices
           .filter((i) => i.supplierUid === pUid && isFinalizedPurchaseInvoice(i) && i.balanceDue > 0.01)
           .map((i) => ({
-            targetType: 'purchase_invoice',
+            targetType: 'purchase_invoice' as const,
             uid: i.uid,
             number: `${i.invoiceNumber} (Bill ${i.supplierInvoiceNumber})`,
             date: i.invoiceDate,
             total: i.totalAmount,
             outstanding: i.balanceDue,
           }));
+        const expenseTargets = data.expenses
+          .filter((e) => isSupplierExpenseEligibleForPayment(e, 'supplier_payment', pUid) && getExpenseOutstanding(e) > 0.01)
+          .map((e) => ({
+            targetType: 'expense' as const,
+            uid: e.uid,
+            number: `${e.expenseNumber} (Expense)`,
+            date: e.expenseDate,
+            total: e.amount,
+            outstanding: getExpenseOutstanding(e),
+          }));
+        return [...purchaseTargets, ...expenseTargets];
       }
       if (pType === 'transporter') {
         return data.lorryHires
-          .filter((lh) => lh.transporterUid === pUid && lh.status !== 'cancelled' && lh.balancePayable > 0.01)
+          .filter((lh) => isLorryHireEligibleForTransporterPayment(lh, 'transporter_payment', pUid) && getLorryHireOutstanding(lh) > 0.01)
           .map((lh) => ({
             targetType: 'lorry_hire',
             uid: lh.uid,
             number: `${lh.voucherNumber} (${lh.vehicleNumberSnapshot})`,
             date: lh.hireDate,
             total: lh.grandTotalPayable ?? lh.totalPayableBeforeTax,
-            outstanding: lh.balancePayable,
+            outstanding: getLorryHireOutstanding(lh),
           }));
       }
-      return data.expenses
-        .filter((e) => e.status !== 'cancelled' && (e.balanceDue ?? 0) > 0.01)
-        .map((e) => ({
-          targetType: 'expense',
-          uid: e.uid,
-          number: e.expenseNumber,
-          date: e.expenseDate,
-          total: e.amount,
-          outstanding: e.balanceDue ?? 0,
-        }));
+      return [];
     },
     [data]
   );
@@ -337,7 +320,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
       return;
     }
 
-    const allocations: RecordPaymentAllocationInput[] = [];
+    const allocations: CloudPaymentAllocationInput[] = [];
     for (const doc of eligibleDocs) {
       const val = parseFloat(allocInputs[doc.uid] ?? '');
       if (Number.isFinite(val) && val > 0) {
@@ -355,7 +338,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
 
     setSubmitting(true);
     try {
-      const res = await recordPayment({
+      const res = await recordCloudPayment({
         paymentDate,
         paymentType,
         partyType: derivedPartyType,
@@ -371,6 +354,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
         allocations,
         keepUnallocatedAsAdvance: true,
       });
+      await refreshCloudData();
       toast.success(
         res.receipt
           ? `Receipt ${res.receipt.receiptNumber} issued${res.advance ? ` (+ Advance ${res.advance.advanceNumber})` : ''}.`
@@ -392,7 +376,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     }
     const targets = getEligibleTargets(reallocTarget.partyType, reallocTarget.partyUid);
     // Include currently allocated docs so user can modify or clear them
-    const allocList: RecordPaymentAllocationInput[] = Object.entries(reallocInputs)
+    const allocList: CloudPaymentAllocationInput[] = Object.entries(reallocInputs)
       .map(([uid, val]) => {
         const parsed = parseFloat(val);
         if (!Number.isFinite(parsed) || parsed <= 0) return null;
@@ -404,15 +388,15 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
           allocatedAmount: parsed,
         };
       })
-      .filter((x): x is RecordPaymentAllocationInput => x !== null);
+      .filter((x): x is CloudPaymentAllocationInput => x !== null);
 
     try {
-      await reallocatePayment(reallocTarget.id, allocList, reallocReason);
-      toast.success(`Payment ${reallocTarget.referenceNumber} reallocated.`);
+      await reallocateCloudPayment(reallocTarget.uid, allocList, reallocReason);
+      await refreshCloudData();
+      toast.success('Payment allocations updated in the central database.');
       setReallocTarget(null);
-      setReallocReason('');
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Reallocation failed.');
+      toast.error(err instanceof Error ? err.message : 'Failed to reallocate payment.');
     }
   };
 
@@ -424,19 +408,17 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     }
     try {
       if (reverseState.kind === 'payment') {
-        await reversePayment(reverseState.id, reverseReason);
-        toast.success(`Reversed ${reverseState.label} with audit trail.`);
+        await reverseCloudPayment(reverseState.id, reverseReason);
       } else if (reverseState.kind === 'advance_alloc') {
-        await reverseAdvanceAllocation(reverseState.id, reverseReason);
-        toast.success(`Reversed advance adjustment ${reverseState.label}.`);
+        await reverseCloudAdvanceAllocation(reverseState.id, reverseReason);
       } else {
-        await reverseOpeningBalance(reverseState.id, reverseReason);
-        toast.success(`Reversed opening balance ${reverseState.label}.`);
+        await reverseCloudOpeningBalance(reverseState.id, reverseReason);
       }
+      await refreshCloudData();
+      toast.success('Record reversed in the central database.');
       setReverseState(null);
-      setReverseReason('');
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Reversal failed.');
+      toast.error(err instanceof Error ? err.message : 'Failed to reverse record.');
     }
   };
 
@@ -454,17 +436,18 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
       return;
     }
     try {
-      await applyAdvanceToTarget({
+      await applyCloudAdvanceToTarget({
         advanceUid: advAdjustTarget.uid,
         targetType: chosen.targetType,
         targetUid: chosen.uid,
         allocatedAmount: amt,
         allocationDate: advDate,
       });
-      toast.success(`Adjusted ${formatINR(amt)} from ${advAdjustTarget.advanceNumber}.`);
+      await refreshCloudData();
+      toast.success(chosen.targetType === 'lorry_hire' ? 'Transport advance adjusted against the Lorry Hire voucher.' : 'Advance adjusted against the selected invoice.');
       setAdvAdjustTarget(null);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Adjustment failed.');
+      toast.error(err instanceof Error ? err.message : 'Failed to adjust advance.');
     }
   };
 
@@ -479,18 +462,23 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
             : obAccountType === 'transporter'
               ? data?.transporters.find((t) => t.uid === obPartyUid)?.name || obLabel
               : obLabel;
-      await saveOpeningBalance({
-        financialYear: obFY,
+      if ((obAccountType === 'customer' || obAccountType === 'supplier' || obAccountType === 'transporter') && !obPartyUid) {
+        toast.error('Select the party for this opening balance.');
+        return;
+      }
+      await saveCloudOpeningBalance({
+        financialYear: obFY.trim(),
         accountType: obAccountType,
-        partyUid: ['customer', 'supplier', 'transporter'].includes(obAccountType) ? obPartyUid : undefined,
-        accountLabel: label,
+        partyUid: obPartyUid || undefined,
+        accountLabel: label || obLabel,
         effectiveDate: obDate,
         amount: parseFloat(obAmount),
         balanceType: obSide,
         sourceDescription: obSource,
         confirmedByUser: obConfirmed,
       });
-      toast.success('Confirmed opening balance saved.');
+      await refreshCloudData();
+      toast.success('Confirmed opening balance saved in the central database.');
       setObOpen(false);
       setObAmount('');
       setObSource('');
@@ -573,9 +561,120 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
 
   const supplierPayments = filteredPayments.filter((p) => p.partyType === 'supplier');
   const transporterPayments = filteredPayments.filter((p) => p.partyType === 'transporter');
+  const statementTransporter = transporterSummaries.find((t) => t.transporterUid === statementTransporterUid);
+  const transporterStatement = React.useMemo(() => {
+    if (!data || !statementTransporterUid) return null;
+    const uid = statementTransporterUid;
+    const inRange = (date: string) => (!statementFrom || date >= statementFrom) && (!statementTo || date <= statementTo);
+    const inFY = (fy: string) => statementFY === 'all' || fy === statementFY;
+    const hires = data.lorryHires.filter((h) => h.transporterUid === uid && h.status === 'confirmed' && inFY(h.financialYear)).sort((a,b) => a.hireDate.localeCompare(b.hireDate));
+    const allTransporterPayments = data.payments.filter((p) => p.partyType === 'transporter' && p.partyUid === uid && (p.paymentType === 'transporter_payment' || (!p.paymentType && p.direction === 'paid_to_transporter')) && inFY(p.financialYear));
+    const payments = allTransporterPayments.filter((p) => p.status !== 'reversed' && p.status !== 'cancelled').sort((a,b) => a.paymentDate.localeCompare(b.paymentDate));
+    const advances = data.advances.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.status !== 'reversed' && a.status !== 'cancelled' && inFY(a.financialYear)).sort((a,b) => a.advanceDate.localeCompare(b.advanceDate));
+    const adjustments = data.advanceAllocations.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && a.targetType === 'lorry_hire').sort((a,b) => a.allocationDate.localeCompare(b.allocationDate));
+    const activePaymentUids = new Set(data.payments.filter((p) => p.status !== 'reversed' && p.status !== 'cancelled' && p.partyType === 'transporter' && p.partyUid === uid && inFY(p.financialYear)).map((p) => p.uid));
+    const activeAdvanceUids = new Set(advances.map((a) => a.uid));
+    const voucherSettlements = hires.map((hire) => {
+      const payoutAllocated = roundCurrency((data.paymentAllocations ?? []).filter((a) => a.targetType === 'lorry_hire' && a.targetUid === hire.uid && a.status === 'active' && activePaymentUids.has(a.paymentUid)).reduce((sum, a) => sum + Number(a.allocatedAmount || 0), 0));
+      const advanceApplied = roundCurrency(adjustments.filter((a) => a.targetUid === hire.uid && a.status !== 'reversed' && activeAdvanceUids.has(a.advanceUid)).reduce((sum, a) => sum + Number(a.allocatedAmount || 0), 0));
+      const total = roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax);
+      return { hire, payoutAllocated, advanceApplied, calculatedOutstanding: roundCurrency(Math.max(0, total - payoutAllocated - advanceApplied)) };
+    });
+    const allTransporterAdvances = data.advances.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && inFY(a.financialYear));
+    const paymentByUid = new Map(allTransporterPayments.map((p) => [p.uid, p]));
+    const advanceByUid = new Map(allTransporterAdvances.map((a) => [a.uid, a]));
+    const selectedHireUids = new Set(hires.filter((h) => inRange(h.hireDate)).map((h) => h.uid));
+    const allocationTrace = [
+      ...(data.paymentAllocations ?? [])
+        .filter((a) => a.targetType === 'lorry_hire' && selectedHireUids.has(a.targetUid) && paymentByUid.has(a.paymentUid))
+        .map((a) => {
+          const payment = paymentByUid.get(a.paymentUid)!;
+          return { date: a.allocationDate || payment.paymentDate, voucher: a.targetNumber, kind: 'Payout', reference: payment.referenceNumber || a.paymentRefNumber, amount: Number(a.allocatedAmount || 0), allocationStatus: a.status, sourceStatus: payment.status, reason: a.reversalReason || '' };
+        }),
+      ...adjustments
+        .filter((a) => selectedHireUids.has(a.targetUid) && advanceByUid.has(a.advanceUid))
+        .map((a) => {
+          const advance = advanceByUid.get(a.advanceUid)!;
+          return { date: a.allocationDate, voucher: a.targetNumber, kind: 'Advance', reference: advance.advanceNumber || a.advanceNumber, amount: Number(a.allocatedAmount || 0), allocationStatus: a.status, sourceStatus: advance.status, reason: a.reversalReason || '' };
+        }),
+    ].sort((a,b) => a.date.localeCompare(b.date) || a.voucher.localeCompare(b.voucher) || a.kind.localeCompare(b.kind));
+    const openingBalances = data.openingBalances.filter((o) => o.accountType === 'transporter' && o.partyUid === uid && o.status === 'active' && inFY(o.financialYear)).sort((a,b) => a.effectiveDate.localeCompare(b.effectiveDate));
+    const paymentUids = new Set(allTransporterPayments.map((p) => p.uid));
+    const paymentEvents = (data.paymentEvents ?? []).filter((event) => paymentUids.has(event.paymentUid) && inRange(event.createdAt.slice(0,10))).sort((a,b) => a.createdAt.localeCompare(b.createdAt));
+    const allEntries: Array<{date:string;type:string;reference:string;description:string;debit:number;credit:number;status:string}> = [];
+    for (const o of openingBalances) allEntries.push({date:o.effectiveDate,type:'Opening Balance',reference:o.financialYear,description:o.sourceDescription,debit:o.balanceType==='dr'?o.amount:0,credit:o.balanceType==='cr'?o.amount:0,status:'active'});
+    for (const h of hires) allEntries.push({date:h.hireDate,type:'Lorry Hire',reference:h.voucherNumber,description:h.vehicleNumberSnapshot+' · '+h.originLocation+' to '+h.destinationLocation,debit:h.grandTotalPayable??h.totalPayableBeforeTax,credit:0,status:h.paymentStatus});
+    for (const p of payments) {
+      const hireUids = new Set(hires.map((h) => h.uid));
+      const allocated=(p.allocations??[]).filter((a: NonNullable<PaymentRecord['allocations']>[number])=>a.targetType==='lorry_hire' || (!a.targetType && hireUids.has(a.invoiceUid))).reduce((sum: number,a: NonNullable<PaymentRecord['allocations']>[number])=>sum+a.allocatedAmount,0);
+      if(allocated>0) allEntries.push({date:p.paymentDate,type:'Transporter Payout',reference:p.referenceNumber,description:p.mode+' · '+(p.bankOrUpiRef??''),debit:0,credit:allocated,status:'posted'});
+    }
+    for (const a of advances) if(a.originalAmount>0) allEntries.push({date:a.advanceDate,type:'Transport Advance',reference:a.advanceNumber,description:'Advance issued; available '+a.availableBalance.toFixed(2),debit:0,credit:a.originalAmount,status:a.status});
+    allEntries.sort((a,b)=>a.date.localeCompare(b.date)||a.type.localeCompare(b.type)||a.reference.localeCompare(b.reference));
+    let running=0;
+    const entries=allEntries.map(e=>{running=roundCurrency(running+e.debit-e.credit);return {...e,runningBalance:running};});
+    const filteredEntries=entries.filter(e=>inRange(e.date));
+    const openingBalance=entries.filter(e=>statementFrom&&e.date<statementFrom).reduce((v,e)=>v+e.debit-e.credit,0);
+    const closingBalance=filteredEntries.length?filteredEntries[filteredEntries.length-1].runningBalance:openingBalance;
+    return {hires:hires.filter(h=>inRange(h.hireDate)),voucherSettlements:voucherSettlements.filter(x=>inRange(x.hire.hireDate)),allocationTrace,payments:payments.filter(p=>inRange(p.paymentDate)),paymentEvents,advances:advances.filter(a=>inRange(a.advanceDate)),adjustments:adjustments.filter(a=>inRange(a.allocationDate)),openingBalances:openingBalances.filter(o=>inRange(o.effectiveDate)),entries:filteredEntries,openingBalance:roundCurrency(openingBalance),closingBalance:roundCurrency(closingBalance),allEntries};
+  }, [data, statementTransporterUid, statementFrom, statementTo, statementFY]);
+  const exportTransporterStatement = () => {
+    if (!statementTransporter || !transporterStatement) return;
+    const rows: string[][] = [['Date','Entry Type','Reference','Description','Debit (INR)','Credit (INR)','Running Balance (INR)','Status']];
+    for (const e of transporterStatement.entries) rows.push([e.date,e.type,e.reference,e.description,String(e.debit),String(e.credit),String(e.runningBalance),e.status]);
+    const csv = rows.map((row) => row.map((v) => `"${String(v).replace(/"/g,'""')}"`).join(',')).join('\r\n');
+    const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
+    const link = document.createElement('a'); link.href=url; link.download=`transporter_statement_${statementTransporterUid}_${statementFrom||'start'}_${statementTo||'today'}.csv`; link.click(); URL.revokeObjectURL(url);
+  };
+
+  const exportTransporterVoucherSettlement = () => {
+    if (!statementTransporter || !transporterStatement || !data) return;
+    const activePayments = new Map(data.payments
+      .filter((p) => p.partyType === 'transporter' && p.partyUid === statementTransporterUid && p.status !== 'reversed' && p.status !== 'cancelled')
+      .map((p) => [p.uid, p]));
+    const activeAdvances = new Map(data.advances
+      .filter((a) => a.partyType === 'transporter' && a.partyUid === statementTransporterUid && a.status !== 'reversed' && a.status !== 'cancelled')
+      .map((a) => [a.uid, a]));
+    const rows: string[][] = [[
+      'Voucher Date','Voucher Number','Vehicle','Route','Payable (INR)',
+      'Payout References','Payout Dates','Payout Allocated (INR)',
+      'Advance References','Advance Dates','Advance Applied (INR)',
+      'Calculated Due (INR)','Stored Due (INR)','Difference (INR)','Reconciliation'
+    ]];
+    for (const item of transporterStatement.voucherSettlements) {
+      const { hire, payoutAllocated, advanceApplied, calculatedOutstanding } = item;
+      const payoutRows = (data.paymentAllocations ?? [])
+        .filter((a) => a.targetType === 'lorry_hire' && a.targetUid === hire.uid && a.status === 'active' && activePayments.has(a.paymentUid))
+        .map((a) => ({ allocation: a, payment: activePayments.get(a.paymentUid)! }));
+      const advanceRows = data.advanceAllocations
+        .filter((a) => a.targetType === 'lorry_hire' && a.targetUid === hire.uid && a.status === 'active' && activeAdvances.has(a.advanceUid));
+      const storedDue = roundCurrency(hire.balancePayable ?? 0);
+      const difference = roundCurrency(calculatedOutstanding - storedDue);
+      const payable = roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax);
+      rows.push([
+        hire.hireDate, hire.voucherNumber, hire.vehicleNumberSnapshot,
+        hire.originLocation + ' to ' + hire.destinationLocation, String(payable),
+        payoutRows.map((x) => x.payment.referenceNumber + ' (' + roundCurrency(x.allocation.allocatedAmount).toFixed(2) + ')').join(' | '),
+        payoutRows.map((x) => x.payment.paymentDate).join(' | '), String(payoutAllocated),
+        advanceRows.map((x) => x.advanceNumber + ' (' + roundCurrency(x.allocatedAmount).toFixed(2) + ')').join(' | '),
+        advanceRows.map((x) => x.allocationDate).join(' | '), String(advanceApplied),
+        String(calculatedOutstanding), String(storedDue), String(difference),
+        Math.abs(difference) <= 0.01 ? 'Matched' : 'Review required',
+      ]);
+    }
+    const csv = '\\uFEFF' + rows.map((row) => row.map((v) => `"${String(v).replace(/"/g,'""')}"`).join(',')).join('\\r\\n');
+    const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `transporter_voucher_settlement_${statementTransporterUid}_${statementFrom||'start'}_${statementTo||'today'}.csv`;
+    link.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   return (
     <div className="space-y-5">
+      {cloudError && <div className="rounded-md border border-destructive/40 p-4 text-sm text-destructive"><p>{cloudError}</p><Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => void refreshCloudData().catch(() => undefined)}>Retry cloud connection</Button></div>}
+      {cloudLoading && <p className="text-sm text-muted-foreground">Loading payments and receipts from the central database…</p>}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="space-y-1">
           <p className="text-xs font-medium text-muted-foreground">Finance &amp; Books · FY {settings.activeFinancialYear}</p>
@@ -711,7 +810,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
                 }}
                 onReverse={(p) => {
                   setReverseReason('');
-                  setReverseState({ kind: 'payment', id: p.id!, label: p.referenceNumber });
+                  setReverseState({ kind: 'payment', id: p.uid, label: p.referenceNumber });
                 }}
               />
             </CardContent>
@@ -791,7 +890,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
                 }}
                 onReverse={(p) => {
                   setReverseReason('');
-                  setReverseState({ kind: 'payment', id: p.id!, label: p.referenceNumber });
+                  setReverseState({ kind: 'payment', id: p.uid, label: p.referenceNumber });
                 }}
               />
             </CardContent>
@@ -833,6 +932,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
                         <TableCell className="text-right font-mono text-xs tabular-nums">{formatINR(t.totalAdvancesPaid)}</TableCell>
                         <TableCell className="text-right font-mono text-xs font-semibold tabular-nums text-amber-700">{formatINR(t.balancePayable)}</TableCell>
                         <TableCell className="pr-5 text-right">
+                          <Button type="button" size="sm" variant="ghost" onClick={() => setStatementTransporterUid(t.transporterUid)}>Statement</Button>
                           {t.balancePayable > 0.01 && !t.transporterUid.startsWith('direct::') && (
                             <Button type="button" size="sm" variant="outline" onClick={() => openRecordModal('transporter_payment', t.transporterUid)}>
                               Pay Balance
@@ -864,7 +964,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
                 }}
                 onReverse={(p) => {
                   setReverseReason('');
-                  setReverseState({ kind: 'payment', id: p.id!, label: p.referenceNumber });
+                  setReverseState({ kind: 'payment', id: p.uid, label: p.referenceNumber });
                 }}
               />
             </CardContent>
@@ -966,7 +1066,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
                               size="sm"
                               onClick={() => {
                                 setReverseReason('');
-                                setReverseState({ kind: 'advance_alloc', id: aa.id!, label: `${aa.advanceNumber} -> ${aa.targetNumber}` });
+                                setReverseState({ kind: 'advance_alloc', id: aa.uid, label: `${aa.advanceNumber} -> ${aa.targetNumber}` });
                               }}
                             >
                               <RotateCcw className="h-3.5 w-3.5" />
@@ -1033,7 +1133,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
                               size="sm"
                               onClick={() => {
                                 setReverseReason('');
-                                setReverseState({ kind: 'opening_balance', id: ob.id!, label: `${ob.accountLabel} (FY ${ob.financialYear})` });
+                                setReverseState({ kind: 'opening_balance', id: ob.uid, label: `${ob.accountLabel} (FY ${ob.financialYear})` });
                               }}
                             >
                               Reverse
@@ -1430,6 +1530,60 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
               <Button type="submit" disabled={!obConfirmed}>Save Opening Balance</Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(statementTransporterUid)} onOpenChange={(open) => !open && setStatementTransporterUid(null)}>
+        <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
+          <DialogHeader><DialogTitle>{statementTransporter?.transporterName ?? 'Transporter'} — Account Statement</DialogTitle><DialogDescription>Central cloud records. Voucher balances, payouts, advances and opening balances are listed separately to prevent double-counting.</DialogDescription></DialogHeader>
+          {transporterStatement && statementTransporter && <div className="space-y-4">
+            <div className="grid gap-3 rounded-md border p-3 sm:grid-cols-4">
+              <div className="space-y-1"><Label htmlFor="transporter-statement-fy">Financial year</Label><SelectNative id="transporter-statement-fy" value={statementFY} onChange={(e)=>setStatementFY(e.target.value)}><option value="all">All financial years</option>{Array.from(new Set([settings.activeFinancialYear,...(data?.lorryHires.map(x=>x.financialYear)??[]),...(data?.payments.map(x=>x.financialYear)??[]),...(data?.advances.map(x=>x.financialYear)??[]),...(data?.openingBalances.map(x=>x.financialYear)??[])])).sort().map(fy=><option key={fy} value={fy}>{fy}</option>)}</SelectNative></div>
+              <div className="space-y-1"><Label htmlFor="transporter-statement-from">From date</Label><Input id="transporter-statement-from" type="date" value={statementFrom} max={statementTo || undefined} onChange={(e)=>setStatementFrom(e.target.value)}/></div>
+              <div className="space-y-1"><Label htmlFor="transporter-statement-to">To date</Label><Input id="transporter-statement-to" type="date" value={statementTo} min={statementFrom || undefined} onChange={(e)=>setStatementTo(e.target.value)}/></div>
+              <div className="flex items-end"><Button type="button" variant="ghost" size="sm" onClick={()=>{setStatementFrom('');setStatementTo('');setStatementFY(settings.activeFinancialYear);}}>Reset filters</Button></div>
+            </div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Opening Balance</p><p className="font-mono font-semibold">{formatINR(transporterStatement.openingBalance)}</p></div>
+              <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Period Debits</p><p className="font-mono font-semibold">{formatINR(transporterStatement.entries.reduce((v,e)=>v+e.debit,0))}</p></div>
+              <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Period Credits</p><p className="font-mono font-semibold">{formatINR(transporterStatement.entries.reduce((v,e)=>v+e.credit,0))}</p></div>
+              <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Closing Payable Balance</p><p className="font-mono font-semibold text-amber-700">{formatINR(transporterStatement.closingBalance)}</p></div>
+            </div>
+            <p className="text-xs text-muted-foreground">Positive balance means payable to the transporter; negative balance means recoverable from the transporter. Date filters include the opening carry-forward before the selected start date.</p>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Hire Vouchers</p><p className="font-mono font-semibold">{transporterStatement.hires.length}</p></div>
+              <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Total Freight</p><p className="font-mono font-semibold">{formatINR(statementTransporter.totalPayable)}</p></div>
+              <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Outstanding Payable</p><p className="font-mono font-semibold text-amber-700">{formatINR(statementTransporter.balancePayable)}</p></div>
+              <div className="rounded-md border p-3"><p className="text-xs text-muted-foreground">Available Advance</p><p className="font-mono font-semibold text-emerald-700">{formatINR(statementTransporter.availableAdvance)}</p></div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold text-sm">Account Ledger ({transporterStatement.entries.length} entries)</h3><div className="flex flex-wrap gap-2"><Button type="button" size="sm" variant="outline" onClick={exportTransporterStatement}><FileText className="h-4 w-4"/>Export filtered ledger CSV</Button><Button type="button" size="sm" variant="outline" onClick={exportTransporterVoucherSettlement}><FileText className="h-4 w-4"/>Export voucher settlement CSV</Button></div></div>
+            <div className="max-h-64 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Date</TableHead><TableHead>Type / Reference</TableHead><TableHead>Description</TableHead><TableHead className="text-right">Debit</TableHead><TableHead className="text-right">Credit</TableHead><TableHead className="text-right">Balance</TableHead></TableRow></TableHeader><TableBody>
+              {transporterStatement.entries.map((e,i)=><TableRow key={e.type+'-'+e.reference+'-'+e.date+'-'+i}><TableCell className="whitespace-nowrap text-xs">{formatDateIN(e.date)}</TableCell><TableCell className="text-xs"><div>{e.type}</div><div className="font-mono text-muted-foreground">{e.reference}</div></TableCell><TableCell className="text-xs">{e.description}</TableCell><TableCell className="text-right font-mono text-xs">{e.debit?formatINR(e.debit):'—'}</TableCell><TableCell className="text-right font-mono text-xs">{e.credit?formatINR(e.credit):'—'}</TableCell><TableCell className="text-right font-mono text-xs font-semibold">{formatINR(e.runningBalance)}</TableCell></TableRow>)}
+              {transporterStatement.entries.length===0 && <TableRow><TableCell colSpan={6} className="text-center text-sm text-muted-foreground">No ledger entries in this date range.</TableCell></TableRow>}
+            </TableBody></Table></div>
+            <div className="flex flex-wrap justify-between gap-2 rounded-md bg-muted/40 p-3 text-sm"><span>Opening {formatINR(transporterStatement.openingBalance)} + Debits {formatINR(transporterStatement.entries.reduce((v,e)=>v+e.debit,0))} − Credits {formatINR(transporterStatement.entries.reduce((v,e)=>v+e.credit,0))}</span><strong>Closing {formatINR(transporterStatement.closingBalance)}</strong></div>
+            <div className="max-h-56 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Voucher</TableHead><TableHead>Date</TableHead><TableHead>Vehicle / Route</TableHead><TableHead className="text-right">Payable</TableHead><TableHead className="text-right">Payouts</TableHead><TableHead className="text-right">Advances Applied</TableHead><TableHead className="text-right">Calculated Due</TableHead><TableHead className="text-right">Stored Due</TableHead></TableRow></TableHeader><TableBody>
+              {transporterStatement.voucherSettlements.map(({hire,payoutAllocated,advanceApplied,calculatedOutstanding})=><TableRow key={hire.uid}><TableCell className="font-mono text-xs">{hire.voucherNumber}</TableCell><TableCell className="text-xs">{formatDateIN(hire.hireDate)}</TableCell><TableCell className="text-xs">{hire.vehicleNumberSnapshot}<div className="text-muted-foreground">{hire.originLocation} → {hire.destinationLocation}</div></TableCell><TableCell className="text-right font-mono text-xs">{formatINR(hire.grandTotalPayable ?? hire.totalPayableBeforeTax)}</TableCell><TableCell className="text-right font-mono text-xs">{formatINR(payoutAllocated)}</TableCell><TableCell className="text-right font-mono text-xs">{formatINR(advanceApplied)}</TableCell><TableCell className="text-right font-mono text-xs font-semibold">{formatINR(calculatedOutstanding)}</TableCell><TableCell className="text-right font-mono text-xs">{formatINR(hire.balancePayable ?? 0)}</TableCell></TableRow>)}
+              {transporterStatement.voucherSettlements.length===0 && <TableRow><TableCell colSpan={8} className="text-center text-sm text-muted-foreground">No Lorry Hire vouchers.</TableCell></TableRow>}
+            </TableBody></Table></div>
+            <p className="text-xs text-muted-foreground">Payouts and advance adjustments are calculated from active cloud allocation records for the selected financial year. Calculated Due is compared with the voucher's stored balance; use the reconciliation report to investigate differences.</p>
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold">Allocation Trace ({transporterStatement.allocationTrace.length} records)</h3>
+              <p className="text-xs text-muted-foreground">Every payout and advance allocation linked to the vouchers above is listed, including reversed allocations. Source status and reversal reason help trace differences. Date filters select vouchers by hire date; linked allocation dates are shown without excluding later settlements.</p>
+              <div className="max-h-64 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Allocation Date</TableHead><TableHead>Voucher</TableHead><TableHead>Type / Reference</TableHead><TableHead>Allocation Status</TableHead><TableHead>Source Status</TableHead><TableHead className="text-right">Amount</TableHead><TableHead>Reversal Reason</TableHead></TableRow></TableHeader><TableBody>
+                {transporterStatement.allocationTrace.map((item,index)=><TableRow key={item.kind+'-'+item.voucher+'-'+item.reference+'-'+item.date+'-'+index}><TableCell className="whitespace-nowrap text-xs">{formatDateIN(item.date)}</TableCell><TableCell className="font-mono text-xs">{item.voucher}</TableCell><TableCell className="text-xs">{item.kind}<div className="font-mono text-muted-foreground">{item.reference}</div></TableCell><TableCell className="text-xs">{item.allocationStatus}</TableCell><TableCell className="text-xs">{item.sourceStatus}</TableCell><TableCell className="text-right font-mono text-xs">{formatINR(item.amount)}</TableCell><TableCell className="max-w-48 text-xs">{item.reason || '—'}</TableCell></TableRow>)}
+                {transporterStatement.allocationTrace.length===0 && <TableRow><TableCell colSpan={7} className="text-center text-xs text-muted-foreground">No payout or advance allocation records for these vouchers.</TableCell></TableRow>}
+              </TableBody></Table></div>
+            </div>
+            <div className="grid gap-4 md:grid-cols-2">
+              <div className="space-y-2"><h3 className="font-semibold text-sm">Payout History ({transporterStatement.payments.length})</h3><div className="max-h-44 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Date / Voucher</TableHead><TableHead className="text-right">Amount</TableHead></TableRow></TableHeader><TableBody>{transporterStatement.payments.map(p=><TableRow key={p.uid}><TableCell className="text-xs">{formatDateIN(p.paymentDate)}<div className="font-mono">{p.referenceNumber}</div></TableCell><TableCell className="text-right font-mono text-xs">{formatINR(p.amount)}</TableCell></TableRow>)}{transporterStatement.payments.length===0 && <TableRow><TableCell colSpan={2} className="text-center text-xs text-muted-foreground">No payouts.</TableCell></TableRow>}</TableBody></Table></div></div>
+              <div className="space-y-2"><h3 className="font-semibold text-sm">Transport Advances ({transporterStatement.advances.length})</h3><div className="max-h-44 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Date / Advance</TableHead><TableHead className="text-right">Available</TableHead></TableRow></TableHeader><TableBody>{transporterStatement.advances.map(a=><TableRow key={a.uid}><TableCell className="text-xs">{formatDateIN(a.advanceDate)}<div className="font-mono">{a.advanceNumber}</div></TableCell><TableCell className="text-right font-mono text-xs">{formatINR(a.availableBalance)}</TableCell></TableRow>)}{transporterStatement.advances.length===0 && <TableRow><TableCell colSpan={2} className="text-center text-xs text-muted-foreground">No advances.</TableCell></TableRow>}</TableBody></Table></div></div>
+            </div>
+            <div className="space-y-2"><h3 className="font-semibold text-sm">Payout Audit History ({transporterStatement.paymentEvents.length})</h3><p className="text-xs text-muted-foreground">Created, reallocated and reversed payment events are shown here; reversed payouts remain in the audit trail but are excluded from the payable ledger.</p><div className="max-h-48 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Date</TableHead><TableHead>Voucher</TableHead><TableHead>Event</TableHead><TableHead>Details</TableHead><TableHead className="text-right">Amount</TableHead></TableRow></TableHeader><TableBody>{transporterStatement.paymentEvents.map(event=><TableRow key={event.uid}><TableCell className="whitespace-nowrap text-xs">{formatDateIN(event.createdAt.slice(0,10))}</TableCell><TableCell className="font-mono text-xs">{event.paymentRefNumber}</TableCell><TableCell className="text-xs">{event.eventType.replace(/_/g,' ')}</TableCell><TableCell className="text-xs">{event.details || event.summary}</TableCell><TableCell className="text-right font-mono text-xs">{event.amount ? formatINR(event.amount) : '—'}</TableCell></TableRow>)}{transporterStatement.paymentEvents.length===0 && <TableRow><TableCell colSpan={5} className="text-center text-xs text-muted-foreground">No payout audit events in this date range.</TableCell></TableRow>}</TableBody></Table></div></div>
+            <div className="space-y-2"><h3 className="font-semibold text-sm">Advance Adjustments ({transporterStatement.adjustments.length})</h3><div className="max-h-40 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Date</TableHead><TableHead>Advance → Lorry Hire</TableHead><TableHead className="text-right">Amount</TableHead><TableHead>Status</TableHead></TableRow></TableHeader><TableBody>{transporterStatement.adjustments.map(a=><TableRow key={a.uid}><TableCell className="text-xs">{formatDateIN(a.allocationDate)}</TableCell><TableCell className="font-mono text-xs">{a.advanceNumber} → {a.targetNumber}</TableCell><TableCell className="text-right font-mono text-xs">{formatINR(a.allocatedAmount)}</TableCell><TableCell className="text-xs">{a.status}</TableCell></TableRow>)}{transporterStatement.adjustments.length===0 && <TableRow><TableCell colSpan={4} className="text-center text-xs text-muted-foreground">No advance adjustments.</TableCell></TableRow>}</TableBody></Table></div></div>
+            <div className="space-y-2"><h3 className="font-semibold text-sm">Opening Balances ({transporterStatement.openingBalances.length})</h3>{transporterStatement.openingBalances.length===0 ? <p className="text-xs text-muted-foreground">No confirmed opening balance recorded.</p> : transporterStatement.openingBalances.map(o=><div key={o.uid} className="flex flex-wrap justify-between gap-2 rounded-md border p-3 text-sm"><span>{formatDateIN(o.effectiveDate)} · FY {o.financialYear} · {o.balanceType.toUpperCase()} · {o.sourceDescription}</span><strong className="font-mono">{formatINR(o.amount)}</strong></div>)}</div>
+          </div>}
+          <DialogFooter><Button type="button" variant="outline" onClick={()=>setStatementTransporterUid(null)}>Close</Button></DialogFooter>
         </DialogContent>
       </Dialog>
 

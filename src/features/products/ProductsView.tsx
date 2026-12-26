@@ -1,9 +1,8 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
-import { Plus, Pencil, Trash2, Power, Info } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { deleteProduct, saveProduct, toggleProductActive } from '@/src/db/masters';
+import { Plus, Pencil, Trash2, Power, Info, RefreshCw } from 'lucide-react';
+import { createUid } from '@/src/db/database';
+import { listAllCloudRecords, saveCloudRecord, applyCloudBatch } from '@/src/lib/cloudData';
 import type { Product } from '@/src/db/types';
 import { formatINR } from '@/src/lib/format';
 import { productSchema, UNIT_OPTIONS } from '@/src/lib/validation';
@@ -41,7 +40,24 @@ function getDisplayUnit(product: Product): string {
 }
 
 export function ProductsView() {
-  const products = useLiveQuery(() => db.products.orderBy('name').toArray(), []);
+  const [products, setProducts] = React.useState<Product[]>();
+  const [cloudRevisions, setCloudRevisions] = React.useState<Record<string, number>>({});
+  const [loadingProducts, setLoadingProducts] = React.useState(true);
+
+  const refreshProducts = React.useCallback(async () => {
+    setLoadingProducts(true);
+    try {
+      const records = await listAllCloudRecords<Product>('products');
+      setProducts(records.map((item) => item.record).sort((a, b) => a.name.localeCompare(b.name)));
+      setCloudRevisions(Object.fromEntries(records.map((item) => [item.uid, item.revision])));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to load products from the cloud.');
+    } finally {
+      setLoadingProducts(false);
+    }
+  }, []);
+
+  React.useEffect(() => { void refreshProducts(); }, [refreshProducts]);
 
   const [search, setSearch] = React.useState('');
   const [filter, setFilter] = React.useState<FilterMode>('all');
@@ -151,39 +167,68 @@ export function ProductsView() {
 
     setSaving(true);
     try {
-      await saveProduct({
-        id: editing?.id,
-        uid: editing?.uid,
+      const now = new Date().toISOString();
+      const uid = editing?.uid ?? createUid('prd');
+      const record: Product = {
+        ...(editing ?? {}),
+        uid,
+        createdAt: editing?.createdAt ?? now,
+        updatedAt: now,
         ...parsed.data,
-      });
-      toast.success(editing ? 'Product updated.' : 'Product added.');
+      };
+      const expectedRevision = editing ? cloudRevisions[uid] : 0;
+      if (expectedRevision === undefined) throw new Error('Product revision is unavailable. Refresh and retry.');
+      const result = await saveCloudRecord('products', record, expectedRevision);
+      setCloudRevisions((current) => ({ ...current, [uid]: result.revision }));
+      setProducts((current) => [...(current ?? []).filter((item) => item.uid !== uid), record].sort((a, b) => a.name.localeCompare(b.name)));
+      toast.success(editing ? 'Product updated in the cloud.' : 'Product added to the cloud.');
       setModalOpen(false);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Unable to save product.');
+      toast.error(err instanceof Error ? err.message : 'Unable to save product to the cloud.');
+      if (err instanceof Error && 'status' in err) void refreshProducts();
     } finally {
       setSaving(false);
     }
   };
 
   const handleToggleActive = async (product: Product) => {
-    if (product.id === undefined) return;
+    const revision = cloudRevisions[product.uid];
+    if (!revision) { toast.error('Product revision is unavailable. Refresh and retry.'); return; }
+    const updated = { ...product, isActive: !product.isActive, updatedAt: new Date().toISOString() };
     try {
-      const next = await toggleProductActive(product.id);
-      toast.success(next ? `Activated ${product.name}.` : `Deactivated ${product.name}.`);
+      const result = await saveCloudRecord('products', updated, revision);
+      setCloudRevisions((current) => ({ ...current, [product.uid]: result.revision }));
+      setProducts((current) => (current ?? []).map((item) => item.uid === product.uid ? updated : item));
+      toast.success(updated.isActive ? `Activated ${product.name}.` : `Deactivated ${product.name}.`);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Unable to update product status.');
+      toast.error(err instanceof Error ? err.message : 'Unable to update product status in the cloud.');
+      void refreshProducts();
     }
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget || deleteTarget.id === undefined) return;
+    if (!deleteTarget) return;
+    const revision = cloudRevisions[deleteTarget.uid];
+    if (!revision) { toast.error('Product revision is unavailable. Refresh and retry.'); return; }
     setDeleting(true);
     try {
-      await deleteProduct(deleteTarget.id);
-      toast.success(`Deleted ${deleteTarget.name}.`);
+      const [purchaseOrders, salesOrders, purchaseInvoices, salesInvoices] = await Promise.all([
+        listAllCloudRecords<{ items?: Array<{ productUid: string }> }>('purchaseOrders'),
+        listAllCloudRecords<{ items?: Array<{ productUid: string }> }>('salesOrders'),
+        listAllCloudRecords<{ items?: Array<{ productUid: string }> }>('purchaseInvoices'),
+        listAllCloudRecords<{ items?: Array<{ productUid: string }> }>('salesInvoices'),
+      ]);
+      const linked = [...purchaseOrders, ...salesOrders, ...purchaseInvoices, ...salesInvoices]
+        .some((entry) => entry.record.items?.some((item) => item.productUid === deleteTarget.uid));
+      if (linked) throw new Error(`Cannot delete "${deleteTarget.name}" because it is referenced in existing orders or invoices. Mark it inactive instead.`);
+      await applyCloudBatch([{ action: 'delete', table: 'products', uid: deleteTarget.uid, expectedRevision: revision }]);
+      setProducts((current) => (current ?? []).filter((item) => item.uid !== deleteTarget.uid));
+      setCloudRevisions((current) => { const next = { ...current }; delete next[deleteTarget.uid]; return next; });
+      toast.success(`Deleted ${deleteTarget.name} from the cloud.`);
       setDeleteTarget(null);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Unable to delete product.');
+      toast.error(err instanceof Error ? err.message : 'Unable to delete product from the cloud.');
+      void refreshProducts();
     } finally {
       setDeleting(false);
     }
@@ -238,10 +283,10 @@ export function ProductsView() {
           </p>
         </div>
 
-        <Button type="button" onClick={openCreate} className="shrink-0">
+        <div className="flex gap-2"><Button type="button" variant="outline" onClick={() => void refreshProducts()} disabled={loadingProducts} className="shrink-0"><RefreshCw className={`h-4 w-4 ${loadingProducts ? 'animate-spin' : ''}`} />Refresh</Button><Button type="button" onClick={openCreate} className="shrink-0">
           <Plus className="h-4 w-4" />
           Add Product
-        </Button>
+        </Button></div>
       </div>
 
       {/* Explicit tax configuration guidance */}
@@ -285,7 +330,7 @@ export function ProductsView() {
           <div>
             <CardTitle>Product Catalog</CardTitle>
             <CardDescription>
-              {filtered.length} of {stats.total} products shown
+              {loadingProducts ? 'Loading cloud catalog…' : `${filtered.length} of ${stats.total} cloud products shown`}
             </CardDescription>
           </div>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">

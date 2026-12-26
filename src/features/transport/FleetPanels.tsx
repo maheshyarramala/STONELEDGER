@@ -1,18 +1,12 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
-import { AlertTriangle, Edit3, Plus, Power, Search } from 'lucide-react';
-import { db } from '@/src/db/database';
+import { AlertTriangle, Edit3, Plus, Power, Search, RefreshCw } from 'lucide-react';
+import { createUid } from '@/src/db/database';
 import { INDIAN_STATES } from '@/src/db/indianStates';
-import {
-  saveDriver,
-  saveTransporter,
-  saveVehicle,
-  toggleTransporterActive,
-} from '@/src/db/transport';
+import { listAllCloudRecords, saveCloudRecord } from '@/src/lib/cloudData';
 import type { Driver, LorryHireRecord, Transporter, Trip, Vehicle } from '@/src/db/types';
 import { formatDateIN, formatINR } from '@/src/lib/format';
-import { getExpiryStatus } from '@/src/lib/transport';
+import { getExpiryStatus, validateVehicleRegistration } from '@/src/lib/transport';
 import { Button } from '@/src/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/src/components/ui/card';
 import {
@@ -35,6 +29,28 @@ import {
   TableRow,
 } from '@/src/components/ui/table';
 import { Textarea } from '@/src/components/ui/textarea';
+
+type FleetCollection = 'transporters' | 'vehicles' | 'drivers' | 'trips' | 'lorryHires';
+
+function useCloudFleetRecords<T extends { uid: string }>(table: FleetCollection) {
+  const [records, setRecords] = React.useState<T[]>([]);
+  const [revisions, setRevisions] = React.useState<Record<string, number>>({});
+  const [loading, setLoading] = React.useState(true);
+  const refresh = React.useCallback(async () => {
+    setLoading(true);
+    try {
+      const rows = await listAllCloudRecords<T>(table);
+      setRecords(rows.map((row) => row.record));
+      setRevisions(Object.fromEntries(rows.map((row) => [row.uid, row.revision])));
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : `Unable to load ${table} from the cloud.`);
+    } finally {
+      setLoading(false);
+    }
+  }, [table]);
+  React.useEffect(() => { void refresh(); }, [refresh]);
+  return { records, setRecords, revisions, setRevisions, loading, refresh };
+}
 
 function ExpiryTag({ date, label }: { date?: string; label: string }) {
   const info = getExpiryStatus(date);
@@ -79,21 +95,16 @@ export function TransportersPanel() {
   const [branch, setBranch] = React.useState('');
   const [notes, setNotes] = React.useState('');
 
-  const transporters = useLiveQuery(() => db.transporters.toArray(), []) ?? [];
-  const historyTrips = useLiveQuery(
-    async (): Promise<Trip[]> =>
-      historyTarget
-        ? db.trips.where('transporterUid').equals(historyTarget.uid).toArray()
-        : [],
-    [historyTarget?.uid]
-  ) ?? [];
-  const historyLorryHires = useLiveQuery(
-    async (): Promise<LorryHireRecord[]> =>
-      historyTarget
-        ? db.lorryHires.where('transporterUid').equals(historyTarget.uid).toArray()
-        : [],
-    [historyTarget?.uid]
-  ) ?? [];
+  const fleet = useCloudFleetRecords<Transporter>('transporters');
+  const transporters = fleet.records;
+  const tripFleet = useCloudFleetRecords<Trip>('trips');
+  const lorryHireFleet = useCloudFleetRecords<LorryHireRecord>('lorryHires');
+  const historyTrips = historyTarget
+    ? tripFleet.records.filter((trip) => trip.transporterUid === historyTarget.uid)
+    : [];
+  const historyLorryHires = historyTarget
+    ? lorryHireFleet.records.filter((hire) => hire.transporterUid === historyTarget.uid)
+    : [];
 
   const openCreate = () => {
     setEditing(null);
@@ -138,8 +149,12 @@ export function TransportersPanel() {
     try {
       const selectedState = INDIAN_STATES.find((s) => s.code === stateCode);
       const hasBank = bankName || accountNumber || ifsc || branch;
-      await saveTransporter({
-        id: editing?.id,
+      const now = new Date().toISOString();
+      const uid = editing?.uid ?? createUid('trns');
+      const record: Transporter = {
+        ...(editing ?? {}),
+        uid, createdAt: editing?.createdAt ?? now, updatedAt: now,
+        isActive: editing?.isActive ?? true,
         name,
         transporterId,
         gstin,
@@ -154,8 +169,13 @@ export function TransportersPanel() {
           ? { bankName, accountNumber, ifsc: ifsc.toUpperCase(), branch }
           : undefined,
         notes,
-      });
-      toast.success(editing ? 'Transporter updated.' : 'Transporter added.');
+      };
+      const revision = editing ? fleet.revisions[uid] : 0;
+      if (revision === undefined) throw new Error('Transporter revision unavailable. Refresh and retry.');
+      const result = await saveCloudRecord('transporters', record, revision);
+      fleet.setRevisions((current) => ({ ...current, [uid]: result.revision }));
+      fleet.setRecords((current) => [...current.filter((item) => item.uid !== uid), record]);
+      toast.success(editing ? 'Transporter updated in cloud.' : 'Transporter added to cloud.');
       setModalOpen(false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save transporter.');
@@ -250,7 +270,18 @@ export function TransportersPanel() {
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={() => void toggleTransporterActive(t.id!, !t.isActive)}
+                      onClick={() => {
+                        const revision = fleet.revisions[t.uid];
+                        if (!revision) { toast.error('Transporter revision unavailable. Refresh and retry.'); return; }
+                        const updated = { ...t, isActive: !t.isActive, updatedAt: new Date().toISOString() };
+                        void saveCloudRecord('transporters', updated, revision).then((result) => {
+                          fleet.setRecords((current) => current.map((item) => item.uid === t.uid ? updated : item));
+                          fleet.setRevisions((current) => ({ ...current, [t.uid]: result.revision }));
+                        }).catch((error) => {
+                          toast.error(error instanceof Error ? error.message : 'Unable to update transporter.');
+                          void fleet.refresh();
+                        });
+                      }}
                     >
                       <Power className="h-3.5 w-3.5" />
                     </Button>
@@ -403,8 +434,10 @@ export function VehiclesPanel() {
   const [pucExpiry, setPucExpiry] = React.useState('');
   const [notes, setNotes] = React.useState('');
 
-  const vehicles = useLiveQuery(() => db.vehicles.toArray(), []) ?? [];
-  const transporters = useLiveQuery(() => db.transporters.toArray(), []) ?? [];
+  const vehicleFleet = useCloudFleetRecords<Vehicle>('vehicles');
+  const transporterFleet = useCloudFleetRecords<Transporter>('transporters');
+  const vehicles = vehicleFleet.records;
+  const transporters = transporterFleet.records;
 
   const openCreate = () => {
     setEditing(null);
@@ -443,23 +476,37 @@ export function VehiclesPanel() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const res = await saveVehicle({
-        id: editing?.id,
-        registrationNumber: regNo,
+      const regCheck = validateVehicleRegistration(regNo);
+      if (!regCheck.valid) throw new Error(regCheck.warning ?? 'Invalid vehicle registration number.');
+      const duplicate = vehicles.find((item) => item.registrationNumber === regCheck.normalized && item.uid !== editing?.uid);
+      if (duplicate) throw new Error(`Vehicle ${regCheck.normalized} already exists.`);
+      const now = new Date().toISOString();
+      const uid = editing?.uid ?? createUid('veh');
+      const selectedTransporter = transporters.find((item) => item.uid === transporterUid);
+      const record: Vehicle = {
+        ...(editing ?? {}),
+        uid, createdAt: editing?.createdAt ?? now, updatedAt: now,
+        isActive: editing?.isActive ?? true,
+        registrationNumber: regCheck.normalized,
         vehicleType,
         vehicleCategory,
         capacityMT: capacityMT ? Number(capacityMT) : 0,
         ownerName,
         ownerPhone,
         transporterUid: transporterUid || undefined,
+        transporterNameSnapshot: selectedTransporter?.name,
         insuranceExpiry,
         fitnessExpiry,
         permitExpiry,
         pucExpiry,
         notes,
-      });
-      if (res.warning) toast.warning(res.warning);
-      toast.success(editing ? 'Vehicle updated.' : 'Vehicle added.');
+      };
+      const revision = editing ? vehicleFleet.revisions[uid] : 0;
+      if (revision === undefined) throw new Error('Vehicle revision unavailable. Refresh and retry.');
+      const result = await saveCloudRecord('vehicles', record, revision);
+      vehicleFleet.setRevisions((current) => ({ ...current, [uid]: result.revision }));
+      vehicleFleet.setRecords((current) => [...current.filter((item) => item.uid !== uid), record]);
+      toast.success(editing ? 'Vehicle updated in cloud.' : 'Vehicle added to cloud.');
       setModalOpen(false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save vehicle.');
@@ -646,8 +693,10 @@ export function DriversPanel() {
   const [transporterUid, setTransporterUid] = React.useState('');
   const [notes, setNotes] = React.useState('');
 
-  const drivers = useLiveQuery(() => db.drivers.toArray(), []) ?? [];
-  const transporters = useLiveQuery(() => db.transporters.toArray(), []) ?? [];
+  const driverFleet = useCloudFleetRecords<Driver>('drivers');
+  const transporterFleet = useCloudFleetRecords<Transporter>('transporters');
+  const drivers = driverFleet.records;
+  const transporters = transporterFleet.records;
 
   const openCreate = () => {
     setEditing(null);
@@ -674,16 +723,27 @@ export function DriversPanel() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await saveDriver({
-        id: editing?.id,
+      const now = new Date().toISOString();
+      const uid = editing?.uid ?? createUid('drv');
+      const selectedTransporter = transporters.find((item) => item.uid === transporterUid);
+      const record: Driver = {
+        ...(editing ?? {}),
+        uid, createdAt: editing?.createdAt ?? now, updatedAt: now,
+        isActive: editing?.isActive ?? true,
         name,
         mobile,
         drivingLicenceRef: dl,
         licenceExpiry,
         transporterUid: transporterUid || undefined,
+        transporterNameSnapshot: selectedTransporter?.name,
         notes,
-      });
-      toast.success(editing ? 'Driver updated.' : 'Driver added.');
+      };
+      const revision = editing ? driverFleet.revisions[uid] : 0;
+      if (revision === undefined) throw new Error('Driver revision unavailable. Refresh and retry.');
+      const result = await saveCloudRecord('drivers', record, revision);
+      driverFleet.setRevisions((current) => ({ ...current, [uid]: result.revision }));
+      driverFleet.setRecords((current) => [...current.filter((item) => item.uid !== uid), record]);
+      toast.success(editing ? 'Driver updated in cloud.' : 'Driver added to cloud.');
       setModalOpen(false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save driver.');

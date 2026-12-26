@@ -1,5 +1,4 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import {
   Plus,
@@ -12,25 +11,29 @@ import {
   PackagePlus,
   ArrowLeft,
 } from 'lucide-react';
-import { createUid, db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
+import { createUid } from '@/src/db/database';
+import { listAllCloudRecords, type CloudRecord } from '@/src/lib/cloudData';
 import {
-  changePurchaseOrderStatus,
-  deletePurchaseOrder,
-  recordPurchaseReceipt,
-  savePurchaseOrder,
-} from '@/src/db/orders';
+  loadCloudPurchaseOrders, loadCloudOrderFulfillments, loadCloudOrderAudit,
+  changeCloudPurchaseOrderStatus, deleteCloudPurchaseOrder, recordCloudPurchaseReceipt,
+} from '@/src/lib/cloudOrders';
+import { saveCloudPurchaseOrder } from '@/src/lib/cloudPurchaseOrders';
 import type {
   AppSettings,
   AuditLogEntry,
   OrderFulfillment,
   OrderStatus,
   PurchaseOrder,
+  Supplier,
+  Product,
+  BusinessProfile,
+  ExpenseRecord,
   TransactionModel,
 } from '@/src/db/types';
 import { formatDateIN, formatDateTimeIN, formatINR, formatQuantity, getTodayISO } from '@/src/lib/format';
 import { calculateOrderTotals, determineInterState, type PricingLineInput } from '@/src/lib/pricing';
 import { computeQuantitySummary } from '@/src/lib/quantity';
+import { OrderExpenseSummaryCard } from './OrderExpenseSummary';
 import { generatePurchaseOrderPdf, generatePurchaseSummaryPdf } from '@/src/lib/pdf/orderPdf';
 import { ConfirmDialog } from '@/src/components/shared/ConfirmDialog';
 import { OrderDocumentPreviewModal } from '@/src/components/shared/OrderDocumentPreviewModal';
@@ -73,16 +76,37 @@ const PO_STATUS_LABELS: Record<OrderStatus, string> = {
 };
 
 export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
-  const purchaseOrders = useLiveQuery(
-    async () => {
-      const rows = await db.purchaseOrders.toArray();
-      return rows.sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
-    },
-    []
-  );
-  const suppliers = useLiveQuery(() => db.suppliers.orderBy('factoryName').toArray(), []);
-  const products = useLiveQuery(() => db.products.orderBy('name').toArray(), []);
-  const businessProfile = useLiveQuery(() => getActiveBusinessProfile(db), []);
+  const [cloudOrderRows, setCloudOrderRows] = React.useState<CloudRecord<PurchaseOrder>[]>([]);
+  const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
+  const [products, setProducts] = React.useState<Product[]>([]);
+  const [businessProfile, setBusinessProfile] = React.useState<BusinessProfile | undefined>();
+  const [cloudExpenses, setCloudExpenses] = React.useState<ExpenseRecord[]>([]);
+  const [cloudLoading, setCloudLoading] = React.useState(true);
+  const [cloudError, setCloudError] = React.useState<string | null>(null);
+  const purchaseOrders = React.useMemo(() => cloudOrderRows.map((row) => row.record), [cloudOrderRows]);
+  const refreshCloudData = React.useCallback(async () => {
+    setCloudError(null);
+    const [orders, supplierRows, productRows, profileRows, expenseRows] = await Promise.all([
+      loadCloudPurchaseOrders(),
+      listAllCloudRecords<Supplier>('suppliers'),
+      listAllCloudRecords<Product>('products'),
+      listAllCloudRecords<BusinessProfile>('businessProfiles'),
+      listAllCloudRecords<ExpenseRecord>('expenses'),
+    ]);
+    setCloudOrderRows(orders);
+    setCloudExpenses(expenseRows.map((row) => row.record));
+    setSuppliers(supplierRows.map((row) => row.record).sort((a, b) => a.factoryName.localeCompare(b.factoryName)));
+    setProducts(productRows.map((row) => row.record).sort((a, b) => a.name.localeCompare(b.name)));
+    setBusinessProfile(profileRows.map((row) => row.record).filter((row) => row.isActive).sort((a, b) => (b.version ?? 1) - (a.version ?? 1))[0]);
+  }, []);
+  React.useEffect(() => {
+    let active = true;
+    setCloudLoading(true);
+    void refreshCloudData().catch((error) => {
+      if (active) setCloudError(error instanceof Error ? error.message : 'Unable to load cloud purchase orders.');
+    }).finally(() => { if (active) setCloudLoading(false); });
+    return () => { active = false; };
+  }, [refreshCloudData]);
 
   const [search, setSearch] = React.useState('');
   const [statusFilter, setStatusFilter] = React.useState<'all' | OrderStatus>('all');
@@ -135,23 +159,16 @@ export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
     [purchaseOrders, selectedOrderUid]
   );
 
-  const selectedOrderFulfillments = useLiveQuery(async (): Promise<OrderFulfillment[]> => {
-    if (!selectedOrderUid) return [];
-    const rows = await db.orderFulfillments
-      .where('orderUid')
-      .equals(selectedOrderUid)
-      .toArray();
-    return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }, [selectedOrderUid]);
-
-  const selectedOrderAudit = useLiveQuery(async (): Promise<AuditLogEntry[]> => {
-    if (!selectedOrderUid) return [];
-    const rows = await db.auditLogs
-      .where('entityUid')
-      .equals(selectedOrderUid)
-      .toArray();
-    return rows.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-  }, [selectedOrderUid]);
+  const [selectedOrderFulfillments, setSelectedOrderFulfillments] = React.useState<OrderFulfillment[]>([]);
+  const [selectedOrderAudit, setSelectedOrderAudit] = React.useState<AuditLogEntry[]>([]);
+  React.useEffect(() => {
+    let active = true;
+    if (!selectedOrderUid) { setSelectedOrderFulfillments([]); setSelectedOrderAudit([]); return; }
+    void Promise.all([loadCloudOrderFulfillments(selectedOrderUid), loadCloudOrderAudit(selectedOrderUid)])
+      .then(([fulfillments, audit]) => { if (active) { setSelectedOrderFulfillments(fulfillments); setSelectedOrderAudit(audit); } })
+      .catch((error) => { if (active) toast.error(error instanceof Error ? error.message : 'Unable to load order history.'); });
+    return () => { active = false; };
+  }, [selectedOrderUid, cloudOrderRows]);
 
   const selectedSupplier = React.useMemo(
     () => suppliers?.find((s) => s.uid === supplierUid),
@@ -243,8 +260,9 @@ export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
 
     setSaving(true);
     try {
-      const saved = await savePurchaseOrder({
-        id: editingOrder?.id,
+      const current = editingOrder ? cloudOrderRows.find((row) => row.uid === editingOrder.uid) : undefined;
+      if (editingOrder && !current) throw new Error('This purchase order is no longer available in the cloud. Refresh and try again.');
+      const saved = await saveCloudPurchaseOrder({
         orderDate,
         expectedLoadingDate,
         transactionModel,
@@ -257,12 +275,13 @@ export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
         paymentTermsDays,
         notes,
         status: targetStatus,
-      });
+      }, current);
       toast.success(
         editingOrder
           ? `Updated PO ${saved.orderNumber}.`
           : `Created PO ${saved.orderNumber}.`
       );
+      await refreshCloudData();
       setFormOpen(false);
       setSelectedOrderUid(saved.uid);
     } catch (err) {
@@ -299,7 +318,9 @@ export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
         quantity: receiptQtyMap[item.id]?.qty ?? 0,
         shortQuantity: receiptQtyMap[item.id]?.short ?? 0,
       }));
-      const result = await recordPurchaseReceipt({
+      const current = cloudOrderRows.find((row) => row.uid === selectedOrder.uid);
+      if (!current) throw new Error('This purchase order is no longer available in the cloud. Refresh and retry.');
+      const result = await recordCloudPurchaseReceipt(current, {
         orderUid: selectedOrder.uid,
         idempotencyKey: receiptIdempotencyKey,
         eventDate: receiptDate,
@@ -314,6 +335,7 @@ export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
       toast.success(
         `Recorded receipt ${result.fulfillment.referenceNumber}. Remaining: ${result.order.remainingQuantity}.`
       );
+      await refreshCloudData();
       setReceiptOpen(false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Unable to record receipt.');
@@ -371,6 +393,9 @@ export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
     };
   }, [purchaseOrders]);
 
+  if (cloudLoading) return <div className="p-6 text-sm text-muted-foreground">Loading purchase orders from cloud…</div>;
+  if (cloudError) return <div className="space-y-3 p-6"><p className="text-sm text-destructive">Cloud purchase orders could not be loaded: {cloudError}</p><Button onClick={() => { setCloudLoading(true); void refreshCloudData().catch((error) => setCloudError(error instanceof Error ? error.message : 'Cloud refresh failed')).finally(() => setCloudLoading(false)); }}>Retry cloud connection</Button></div>;
+
   // Detail View
   if (selectedOrder) {
     const qtySummary = computeQuantitySummary({
@@ -419,7 +444,10 @@ export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
                 size="sm"
                 onClick={async () => {
                   try {
-                    await changePurchaseOrderStatus(selectedOrder.id!, 'confirmed');
+                    const current = cloudOrderRows.find((row) => row.uid === selectedOrder.uid);
+                    if (!current) throw new Error('Purchase order not found in cloud.');
+                    await changeCloudPurchaseOrderStatus(current, 'confirmed');
+                    await refreshCloudData();
                     toast.success(`Confirmed PO ${selectedOrder.orderNumber}.`);
                   } catch (err) {
                     toast.error(err instanceof Error ? err.message : 'Unable to confirm order.');
@@ -453,6 +481,8 @@ export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
             )}
           </div>
         </div>
+
+        <OrderExpenseSummaryCard order={selectedOrder} expenses={cloudExpenses} orderType="purchase" />
 
         {/* Quantity Progress */}
         <Card>
@@ -831,13 +861,12 @@ export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
           confirmLabel="Confirm Cancel"
           destructive
           onConfirm={async () => {
-            if (!cancelTarget?.id) return;
+            if (!cancelTarget) return;
             try {
-              await changePurchaseOrderStatus(
-                cancelTarget.id,
-                'cancelled',
-                cancelReason || 'Cancelled from PO detail view'
-              );
+              const current = cloudOrderRows.find((row) => row.uid === cancelTarget.uid);
+              if (!current) throw new Error('Purchase order not found in cloud.');
+              await changeCloudPurchaseOrderStatus(current, 'cancelled', cancelReason || 'Cancelled from PO detail view');
+              await refreshCloudData();
               toast.success(`Cancelled PO ${cancelTarget.orderNumber}.`);
               setCancelTarget(null);
             } catch (err) {
@@ -1295,9 +1324,12 @@ export function PurchaseOrdersView({ settings }: PurchaseOrdersViewProps) {
         confirmLabel="Delete"
         destructive
         onConfirm={async () => {
-          if (!deleteTarget?.id) return;
+          if (!deleteTarget) return;
           try {
-            await deletePurchaseOrder(deleteTarget.id);
+            const current = cloudOrderRows.find((row) => row.uid === deleteTarget.uid);
+            if (!current) throw new Error('Purchase order not found in cloud.');
+            await deleteCloudPurchaseOrder(current);
+            await refreshCloudData();
             toast.success(`Deleted PO ${deleteTarget.orderNumber}.`);
             setDeleteTarget(null);
           } catch (err) {

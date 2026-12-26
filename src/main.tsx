@@ -1,10 +1,5 @@
 import { createRoot } from 'react-dom/client';
 import { AppErrorBoundary } from './components/shared/AppErrorBoundary.tsx';
-import App from './App.tsx';
+import { AuthGate } from './features/auth/AuthGate.tsx';
 import './index.css';
-
-createRoot(document.getElementById('root')!).render(
-  <AppErrorBoundary>
-    <App />
-  </AppErrorBoundary>
-);
+createRoot(document.getElementById('root')!).render(<AppErrorBoundary><AuthGate /></AppErrorBoundary>);

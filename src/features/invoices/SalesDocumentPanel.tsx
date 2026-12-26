@@ -1,5 +1,4 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import {
   AlertTriangle,
@@ -12,19 +11,21 @@ import {
   Plus,
   Trash2,
 } from 'lucide-react';
-import { createUid, db } from '@/src/db/database';
+import { createUid } from '@/src/db/database';
 import { INDIAN_STATES } from '@/src/db/indianStates';
+import { getDocumentStatusLabel } from '@/src/db/invoices';
 import {
-  cancelSalesDocument,
-  convertProformaToTaxInvoiceDraft,
-  deleteSalesDocumentDraft,
-  finalizeSalesInvoice,
-  getDocumentStatusLabel,
-  getSalesOrderInvoicedQuantities,
-  issueProformaInvoice,
-  saveAndFinalizeSalesInvoice,
-  saveSalesInvoiceDraft,
-} from '@/src/db/invoices';
+  cancelCloudSalesDocument,
+  convertCloudProformaToTaxInvoiceDraft,
+  deleteCloudSalesDraft,
+  finalizeCloudSalesInvoice,
+  getCloudSalesOrderInvoicedQuantities,
+  issueCloudProforma,
+  loadCloudSalesInvoiceRecords,
+  saveCloudSalesInvoiceDraft,
+  type CloudSalesInvoice,
+} from '@/src/lib/cloudSalesInvoices';
+import { listAllCloudRecords } from '@/src/lib/cloudData';
 import type {
   AppSettings,
   AuditLogEntry,
@@ -34,6 +35,8 @@ import type {
   SalesInvoice,
   SalesOrder,
   Supplier,
+  Transporter,
+  Vehicle,
   TransactionModel,
 } from '@/src/db/types';
 import { formatDateIN, formatINR, getTodayISO, roundWeight } from '@/src/lib/format';
@@ -93,7 +96,7 @@ export function SalesDocumentPanel({
   const [fyFilter, setFyFilter] = React.useState(settings.activeFinancialYear);
 
   const [formOpen, setFormOpen] = React.useState(false);
-  const [editingId, setEditingId] = React.useState<number | undefined>(undefined);
+  const [editingUid, setEditingUid] = React.useState<string | undefined>(undefined);
   const [salesOrderUid, setSalesOrderUid] = React.useState('');
   const [customerUid, setCustomerUid] = React.useState('');
   const [billToPartyUid, setBillToPartyUid] = React.useState('');
@@ -136,24 +139,58 @@ export function SalesDocumentPanel({
   const [previewFile, setPreviewFile] = React.useState('');
   const [previewBytes, setPreviewBytes] = React.useState<Uint8Array | null>(null);
 
-  const docs = useLiveQuery(async (): Promise<SalesInvoice[]> => {
-    const all = await db.salesInvoices.where('documentKind').equals(mode).toArray();
-    return all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const [cloudRows, setCloudRows] = React.useState<CloudSalesInvoice[]>([]);
+  const [savedVehicles, setSavedVehicles] = React.useState<Vehicle[]>([]);
+  const [savedTransporters, setSavedTransporters] = React.useState<Transporter[]>([]);
+  const [detailAuditLogs, setDetailAuditLogs] = React.useState<AuditLogEntry[]>([]);
+  const [detailNotes, setDetailNotes] = React.useState<SalesInvoice[]>([]);
+  const [cloudLoading, setCloudLoading] = React.useState(true);
+  const [cloudError, setCloudError] = React.useState<string | null>(null);
+
+  const refreshCloudData = React.useCallback(async () => {
+    setCloudError(null);
+    try {
+      const [documents, vehicles, transporters] = await Promise.all([
+        loadCloudSalesInvoiceRecords(mode),
+        listAllCloudRecords<Vehicle>('vehicles'),
+        listAllCloudRecords<Transporter>('transporters'),
+      ]);
+      setCloudRows(documents);
+      setSavedVehicles(vehicles.map((row) => row.record));
+      setSavedTransporters(transporters.map((row) => row.record));
+    } catch (error) {
+      setCloudError(error instanceof Error ? error.message : 'Unable to load sales documents from the central database.');
+      throw error;
+    } finally {
+      setCloudLoading(false);
+    }
   }, [mode]);
 
-  const savedVehicles = useLiveQuery(() => db.vehicles.toArray(), []) ?? [];
-  const savedTransporters = useLiveQuery(() => db.transporters.toArray(), []) ?? [];
+  React.useEffect(() => {
+    void refreshCloudData().catch(() => undefined);
+  }, [refreshCloudData]);
 
-  const detailAuditLogs = useLiveQuery(async (): Promise<AuditLogEntry[]> => {
-    if (!detailDoc) return [];
-    const logs = await db.auditLogs.where('entityUid').equals(detailDoc.uid).toArray();
-    return logs.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-  }, [detailDoc?.uid]);
-
-  const detailNotes = useLiveQuery(async (): Promise<SalesInvoice[]> => {
-    if (!detailDoc || isProforma) return [];
-    return db.salesInvoices.where('originalInvoiceUid').equals(detailDoc.uid).toArray();
+  React.useEffect(() => {
+    let active = true;
+    if (!detailDoc) {
+      setDetailAuditLogs([]);
+      setDetailNotes([]);
+      return () => { active = false; };
+    }
+    void Promise.all([
+      listAllCloudRecords<AuditLogEntry>('auditLogs'),
+      isProforma ? Promise.resolve([]) : listAllCloudRecords<SalesInvoice>('salesInvoices'),
+    ]).then(([logs, invoices]) => {
+      if (!active) return;
+      setDetailAuditLogs(logs.map((row) => row.record).filter((row) => row.entityUid === detailDoc.uid).sort((a, b) => b.timestamp.localeCompare(a.timestamp)));
+      setDetailNotes(invoices.map((row) => row.record).filter((row) => row.originalInvoiceUid === detailDoc.uid));
+    }).catch((error) => {
+      if (active) toast.error(error instanceof Error ? error.message : 'Unable to load cloud document history.');
+    });
+    return () => { active = false; };
   }, [detailDoc?.uid, isProforma]);
+
+  const docs = React.useMemo(() => cloudRows.map((row) => row.record), [cloudRows]);
 
   const availableFYs = React.useMemo(() => {
     const set = new Set<string>([settings.activeFinancialYear]);
@@ -234,10 +271,7 @@ export function SalesDocumentPanel({
     );
 
     const invoicedByLine = !isProforma
-      ? await getSalesOrderInvoicedQuantities(so.uid, {
-          excludeInvoiceUid: excludeInvUid,
-          includeDrafts: false,
-        })
+      ? await getCloudSalesOrderInvoicedQuantities(so.uid, excludeInvUid)
       : {};
 
     const maxMap: Record<string, number> = {};
@@ -273,7 +307,7 @@ export function SalesDocumentPanel({
   };
 
   const openCreate = () => {
-    setEditingId(undefined);
+    setEditingUid(undefined);
     setSalesOrderUid('');
     setCustomerUid('');
     setBillToPartyUid('');
@@ -313,7 +347,7 @@ export function SalesDocumentPanel({
   };
 
   const openEdit = async (doc: SalesInvoice) => {
-    setEditingId(doc.id);
+    setEditingUid(doc.uid);
     setSalesOrderUid(doc.salesOrderUid ?? '');
     setCustomerUid(doc.customerUid);
     setBillToPartyUid(doc.billToSnapshot.uid || doc.customerUid);
@@ -339,10 +373,7 @@ export function SalesDocumentPanel({
     if (!isProforma && doc.salesOrderUid) {
       const so = salesOrders.find((o) => o.uid === doc.salesOrderUid);
       if (so) {
-        const invoiced = await getSalesOrderInvoicedQuantities(so.uid, {
-          excludeInvoiceUid: doc.uid,
-          includeDrafts: false,
-        });
+        const invoiced = await getCloudSalesOrderInvoicedQuantities(so.uid, doc.uid);
         const maxMap: Record<string, number> = {};
         for (const item of so.items) {
           maxMap[item.id] = Math.max(0, roundWeight(item.quantity - (invoiced[item.id] ?? 0)));
@@ -375,7 +406,7 @@ export function SalesDocumentPanel({
   };
 
   const buildSaveInput = () => ({
-    id: editingId,
+    id: editingUid,
     documentKind: mode,
     invoiceDate,
     dueDate: dueDate || undefined,
@@ -406,16 +437,18 @@ export function SalesDocumentPanel({
     }
     setBusy(true);
     try {
-      const saved = await saveSalesInvoiceDraft(buildSaveInput());
+      const current = editingUid ? cloudRows.find((row) => row.uid === editingUid) : undefined;
+      const saved = await saveCloudSalesInvoiceDraft(buildSaveInput(), current);
+      await refreshCloudData();
       toast.success(
-        editingId
+        editingUid
           ? `Updated ${saved.invoiceNumber}`
           : isProforma
           ? `Created Proforma ${saved.invoiceNumber}`
           : `Saved draft ${saved.invoiceNumber} (final invoice number not yet consumed)`
       );
       setFormOpen(false);
-      if (detailDoc?.id === saved.id) setDetailDoc(saved);
+      if (detailDoc?.uid === saved.uid) setDetailDoc(saved);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save document.');
     } finally {
@@ -430,14 +463,20 @@ export function SalesDocumentPanel({
     }
     setBusy(true);
     try {
-      const posted = await saveAndFinalizeSalesInvoice(buildSaveInput());
+      const current = editingUid ? cloudRows.find((row) => row.uid === editingUid) : undefined;
+      const saved = await saveCloudSalesInvoiceDraft(buildSaveInput(), current);
+      const latestRows = await loadCloudSalesInvoiceRecords('tax_invoice');
+      const latest = latestRows.find((row) => row.uid === saved.uid);
+      if (!latest) throw new Error('Saved draft could not be reloaded from the central database.');
+      const posted = await finalizeCloudSalesInvoice(latest);
+      await refreshCloudData();
       toast.success(
         `Posted Tax Invoice ${posted.invoiceNumber}${
           posted.vehicleNumber ? ` (Vehicle ${posted.vehicleNumber})` : ''
         } with immutable snapshot.`
       );
       setFormOpen(false);
-      if (detailDoc?.id === posted.id) setDetailDoc(posted);
+      if (detailDoc?.uid === posted.uid) setDetailDoc(posted);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to post invoice.');
     } finally {
@@ -446,19 +485,22 @@ export function SalesDocumentPanel({
   };
 
   const handleFinalizeConfirm = async () => {
-    if (!finalizeTarget?.id) return;
+    if (!finalizeTarget?.uid) return;
     setBusy(true);
     try {
+      const current = cloudRows.find((row) => row.uid === finalizeTarget.uid);
+      if (!current) throw new Error('Document is no longer available in the central database. Refresh and try again.');
       const updated = isProforma
-        ? await issueProformaInvoice(finalizeTarget.id)
-        : await finalizeSalesInvoice(finalizeTarget.id);
+        ? await issueCloudProforma(current)
+        : await finalizeCloudSalesInvoice(current);
+      await refreshCloudData();
       toast.success(
         isProforma
           ? `Issued Proforma ${updated.invoiceNumber}`
           : `Finalized Tax Invoice ${updated.invoiceNumber} with immutable snapshot.`
       );
       setFinalizeTarget(null);
-      if (detailDoc?.id === updated.id) setDetailDoc(updated);
+      if (detailDoc?.uid === updated.uid) setDetailDoc(updated);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to finalize.');
     } finally {
@@ -470,11 +512,12 @@ export function SalesDocumentPanel({
     setBusy(true);
     try {
       const { proforma: updatedProforma, taxInvoiceDraft } =
-        await convertProformaToTaxInvoiceDraft(proforma.uid);
+        await convertCloudProformaToTaxInvoiceDraft(proforma.uid);
+      await refreshCloudData();
       toast.success(
         `Converted ${updatedProforma.invoiceNumber} to Draft Tax Invoice ${taxInvoiceDraft.invoiceNumber}. Switch to Tax Invoices tab to review & finalize.`
       );
-      if (detailDoc?.id === updatedProforma.id) setDetailDoc(updatedProforma);
+      if (detailDoc?.uid === updatedProforma.uid) setDetailDoc(updatedProforma);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to convert proforma.');
     } finally {
@@ -483,14 +526,17 @@ export function SalesDocumentPanel({
   };
 
   const handleCancelConfirm = async () => {
-    if (!cancelTarget?.id) return;
+    if (!cancelTarget?.uid) return;
     setBusy(true);
     try {
-      const updated = await cancelSalesDocument(cancelTarget.id, cancelReason);
+      const current = cloudRows.find((row) => row.uid === cancelTarget.uid);
+      if (!current) throw new Error('Document is no longer available in the central database. Refresh and try again.');
+      const updated = await cancelCloudSalesDocument(current, cancelReason);
+      await refreshCloudData();
       toast.success(`Cancelled ${updated.invoiceNumber}. Number preserved.`);
       setCancelTarget(null);
       setCancelReason('');
-      if (detailDoc?.id === updated.id) setDetailDoc(updated);
+      if (detailDoc?.uid === updated.uid) setDetailDoc(updated);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to cancel document.');
     } finally {
@@ -499,12 +545,15 @@ export function SalesDocumentPanel({
   };
 
   const handleDeleteConfirm = async () => {
-    if (!deleteTarget?.id) return;
+    if (!deleteTarget?.uid) return;
     setBusy(true);
     try {
-      await deleteSalesDocumentDraft(deleteTarget.id);
+      const current = cloudRows.find((row) => row.uid === deleteTarget.uid);
+      if (!current) throw new Error('Document is no longer available in the central database. Refresh and try again.');
+      await deleteCloudSalesDraft(current);
+      await refreshCloudData();
       toast.success(`Deleted draft ${deleteTarget.invoiceNumber}`);
-      if (detailDoc?.id === deleteTarget.id) setDetailDoc(null);
+      if (detailDoc?.uid === deleteTarget.uid) setDetailDoc(null);
       setDeleteTarget(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to delete draft.');
@@ -546,6 +595,13 @@ export function SalesDocumentPanel({
 
   return (
     <div className="space-y-4">
+      {cloudError && (
+        <div className="flex flex-col gap-3 rounded-md border border-destructive/40 p-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+          <span className="text-destructive">{cloudError}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void refreshCloudData().catch(() => undefined)}>Retry cloud connection</Button>
+        </div>
+      )}
+      {cloudLoading && <p className="text-sm text-muted-foreground">Loading sales documents from the central database…</p>}
       {isProforma && (
         <div className="rounded-md border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs text-amber-900">
           <strong>Proforma Invoices are NOT Tax Invoices.</strong> They use a separate{' '}
@@ -759,7 +815,7 @@ export function SalesDocumentPanel({
         <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
-              {editingId
+              {editingUid
                 ? `Edit ${isProforma ? 'Proforma Invoice' : 'Draft Tax Invoice'}`
                 : isProforma
                 ? 'New Proforma Invoice'
@@ -784,7 +840,7 @@ export function SalesDocumentPanel({
                     ...orderOptions,
                   ]}
                   placeholder="Select confirmed sales order..."
-                  disabled={Boolean(editingId)}
+                  disabled={Boolean(editingUid)}
                 />
               </div>
               <div className="space-y-1.5">
@@ -1108,7 +1164,7 @@ export function SalesDocumentPanel({
             </Button>
             {isProforma ? (
               <Button type="button" onClick={() => void handleSave()} disabled={busy}>
-                {busy ? 'Saving...' : editingId ? 'Update Document' : 'Save Proforma'}
+                {busy ? 'Saving...' : editingUid ? 'Update Document' : 'Save Proforma'}
               </Button>
             ) : (
               <>
@@ -1118,7 +1174,7 @@ export function SalesDocumentPanel({
                   onClick={() => void handleSave()}
                   disabled={busy}
                 >
-                  {busy ? 'Saving...' : editingId ? 'Update Draft' : 'Save as Draft'}
+                  {busy ? 'Saving...' : editingUid ? 'Update Draft' : 'Save as Draft'}
                 </Button>
                 <Button
                   type="button"

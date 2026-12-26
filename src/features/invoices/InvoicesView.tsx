@@ -1,21 +1,20 @@
-import { useLiveQuery } from 'dexie-react-hooks';
+import React from 'react';
 import { AlertTriangle, FolderOpen } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
 import type { ModuleId } from '@/src/config/navigation';
 import type {
   AppSettings,
   BusinessProfile,
   Customer,
   Product,
-  PurchaseOrder,
   SalesOrder,
+  PurchaseOrder,
   Supplier,
 } from '@/src/db/types';
 import { Button } from '@/src/components/ui/button';
+import { listAllCloudRecords } from '@/src/lib/cloudData';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/src/components/ui/tabs';
-import { SalesDocumentPanel } from './SalesDocumentPanel';
 import { PurchaseInvoicesPanel } from './PurchaseInvoicesPanel';
+import { SalesDocumentPanel } from './SalesDocumentPanel';
 import { AdjustmentNotesPanel } from './AdjustmentNotesPanel';
 
 interface InvoicesViewProps {
@@ -24,21 +23,57 @@ interface InvoicesViewProps {
 }
 
 export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
-  const businessProfile = useLiveQuery(
-    async (): Promise<BusinessProfile | undefined> => getActiveBusinessProfile(db),
-    []
-  );
-  const customers = useLiveQuery(async (): Promise<Customer[]> => db.customers.toArray(), []);
-  const suppliers = useLiveQuery(async (): Promise<Supplier[]> => db.suppliers.toArray(), []);
-  const products = useLiveQuery(async (): Promise<Product[]> => db.products.toArray(), []);
-  const salesOrders = useLiveQuery(async (): Promise<SalesOrder[]> => db.salesOrders.toArray(), []);
-  const purchaseOrders = useLiveQuery(
-    async (): Promise<PurchaseOrder[]> => db.purchaseOrders.toArray(),
-    []
-  );
+  const [businessProfile, setBusinessProfile] = React.useState<BusinessProfile>();
+  const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
+  const [products, setProducts] = React.useState<Product[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = React.useState<PurchaseOrder[]>([]);
+  const [customers, setCustomers] = React.useState<Customer[]>([]);
+  const [salesOrders, setSalesOrders] = React.useState<SalesOrder[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+
+  const refreshCloudMasters = React.useCallback(async () => {
+    setLoadError(null);
+    try {
+      const [profileRows, supplierRows, productRows, purchaseOrderRows, customerRows, salesOrderRows] = await Promise.all([
+        listAllCloudRecords<BusinessProfile>('businessProfiles'),
+        listAllCloudRecords<Supplier>('suppliers'),
+        listAllCloudRecords<Product>('products'),
+        listAllCloudRecords<PurchaseOrder>('purchaseOrders'),
+        listAllCloudRecords<Customer>('customers'),
+        listAllCloudRecords<SalesOrder>('salesOrders'),
+      ]);
+      const profiles = profileRows.map((row) => row.record);
+      setBusinessProfile(
+        profiles.filter((profile) => profile.isActive).sort((a, b) => (b.version ?? 1) - (a.version ?? 1))[0]
+        ?? profiles.sort((a, b) => (b.version ?? 1) - (a.version ?? 1))[0]
+      );
+      setSuppliers(supplierRows.map((row) => row.record));
+      setProducts(productRows.map((row) => row.record));
+      setPurchaseOrders(purchaseOrderRows.map((row) => row.record));
+      setCustomers(customerRows.map((row) => row.record));
+      setSalesOrders(salesOrderRows.map((row) => row.record));
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to load invoice master data from the central database.');
+      throw error;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void refreshCloudMasters().catch(() => undefined);
+  }, [refreshCloudMasters]);
 
   return (
     <div className="space-y-5">
+      {loadError && (
+        <div className="flex flex-col gap-3 rounded-md border border-destructive/40 p-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+          <span className="text-destructive">{loadError}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void refreshCloudMasters().catch(() => undefined)}>Retry cloud connection</Button>
+        </div>
+      )}
+      {loading && <p className="text-sm text-muted-foreground">Loading invoice masters from the central database…</p>}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="space-y-1">
           <p className="text-xs font-medium text-muted-foreground">
@@ -79,7 +114,7 @@ export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
         </div>
       )}
 
-      <Tabs defaultValue="tax" className="space-y-4">
+      <Tabs defaultValue="tax" className="space-y-4" >
         <TabsList>
           <TabsTrigger value="tax">Tax Invoices</TabsTrigger>
           <TabsTrigger value="proforma">Proforma Invoices</TabsTrigger>
@@ -88,27 +123,11 @@ export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
         </TabsList>
 
         <TabsContent value="tax">
-          <SalesDocumentPanel
-            mode="tax_invoice"
-            settings={settings}
-            businessProfile={businessProfile}
-            customers={customers ?? []}
-            suppliers={suppliers ?? []}
-            products={products ?? []}
-            salesOrders={salesOrders ?? []}
-          />
+          <SalesDocumentPanel mode="tax_invoice" settings={settings} businessProfile={businessProfile} customers={customers} suppliers={suppliers} products={products} salesOrders={salesOrders} />
         </TabsContent>
 
         <TabsContent value="proforma">
-          <SalesDocumentPanel
-            mode="proforma_invoice"
-            settings={settings}
-            businessProfile={businessProfile}
-            customers={customers ?? []}
-            suppliers={suppliers ?? []}
-            products={products ?? []}
-            salesOrders={salesOrders ?? []}
-          />
+          <SalesDocumentPanel mode="proforma_invoice" settings={settings} businessProfile={businessProfile} customers={customers} suppliers={suppliers} products={products} salesOrders={salesOrders} />
         </TabsContent>
 
         <TabsContent value="purchase">
@@ -122,11 +141,7 @@ export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
         </TabsContent>
 
         <TabsContent value="notes">
-          <AdjustmentNotesPanel
-            settings={settings}
-            businessProfile={businessProfile}
-            products={products ?? []}
-          />
+          <AdjustmentNotesPanel settings={settings} businessProfile={businessProfile} products={products} />
         </TabsContent>
       </Tabs>
     </div>

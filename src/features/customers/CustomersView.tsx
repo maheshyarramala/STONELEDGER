@@ -1,9 +1,8 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
-import { Plus, Pencil, Trash2, MapPin, Copy, Power } from 'lucide-react';
-import { db, createUid } from '@/src/db/database';
-import { deleteCustomer, saveCustomer, toggleCustomerActive } from '@/src/db/masters';
+import { Plus, Pencil, Trash2, MapPin, Copy, Power, RefreshCw } from 'lucide-react';
+import { createUid } from '@/src/db/database';
+import { listAllCloudRecords, saveCloudRecord, applyCloudBatch } from '@/src/lib/cloudData';
 import type { AddressBlock, Customer, CustomerLocation } from '@/src/db/types';
 import { formatINR } from '@/src/lib/format';
 import { customerSchema } from '@/src/lib/validation';
@@ -46,10 +45,24 @@ const DEFAULT_ADDRESS: AddressBlock = {
 type FilterMode = 'all' | 'active' | 'inactive' | 'gst' | 'unregistered';
 
 export function CustomersView() {
-  const customers = useLiveQuery(
-    () => db.customers.orderBy('legalName').toArray(),
-    []
-  );
+  const [customers, setCustomers] = React.useState<Customer[]>();
+  const [cloudRevisions, setCloudRevisions] = React.useState<Record<string, number>>({});
+  const [loadingCloudRecords, setLoadingCloudRecords] = React.useState(true);
+
+  const refreshCustomers = React.useCallback(async () => {
+    setLoadingCloudRecords(true);
+    try {
+      const records = await listAllCloudRecords<Customer>('customers');
+      setCustomers(records.map((item) => item.record).sort((a, b) => a.legalName.localeCompare(b.legalName)));
+      setCloudRevisions(Object.fromEntries(records.map((item) => [item.uid, item.revision])));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to load customers from the cloud.');
+    } finally {
+      setLoadingCloudRecords(false);
+    }
+  }, []);
+
+  React.useEffect(() => { void refreshCustomers(); }, [refreshCustomers]);
 
   const [search, setSearch] = React.useState('');
   const [filter, setFilter] = React.useState<FilterMode>('all');
@@ -188,39 +201,65 @@ export function CustomersView() {
 
     setSaving(true);
     try {
-      await saveCustomer({
-        id: editing?.id,
-        uid: editing?.uid,
+      const now = new Date().toISOString();
+      const uid = editing?.uid ?? createUid('cust');
+      const record: Customer = {
+        ...(editing ?? {}),
+        uid,
+        createdAt: editing?.createdAt ?? now,
+        updatedAt: now,
         ...parsed.data,
-      });
-      toast.success(editing ? 'Customer updated.' : 'Customer added.');
+      };
+      const expectedRevision = editing ? cloudRevisions[uid] : 0;
+      if (expectedRevision === undefined) throw new Error('Record revision is unavailable. Refresh and retry.');
+      const result = await saveCloudRecord('customers', record, expectedRevision);
+      setCloudRevisions((current) => ({ ...current, [uid]: result.revision }));
+      setCustomers((current) => [...(current ?? []).filter((item) => item.uid !== uid), record].sort((a, b) => a.legalName.localeCompare(b.legalName)));
+      toast.success(editing ? 'Customer updated in the cloud.' : 'Customer added to the cloud.');
       setModalOpen(false);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Unable to save customer.');
+      toast.error(err instanceof Error ? err.message : 'Unable to save customer to the cloud.');
+      void refreshCustomers();
     } finally {
       setSaving(false);
     }
   };
 
   const handleToggleActive = async (customer: Customer) => {
-    if (customer.id === undefined) return;
+    const revision = cloudRevisions[customer.uid];
+    if (!revision) { toast.error('Record revision is unavailable. Refresh and retry.'); return; }
+    const updated = { ...customer, isActive: !customer.isActive, updatedAt: new Date().toISOString() };
     try {
-      const next = await toggleCustomerActive(customer.id);
-      toast.success(next ? `Activated ${customer.legalName}.` : `Deactivated ${customer.legalName}.`);
+      const result = await saveCloudRecord('customers', updated, revision);
+      setCloudRevisions((current) => ({ ...current, [customer.uid]: result.revision }));
+      setCustomers((current) => (current ?? []).map((item) => item.uid === customer.uid ? updated : item));
+      toast.success(updated.isActive ? `Activated ${customer.legalName}.` : `Deactivated ${customer.legalName}.`);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Unable to update status.');
+      toast.error(err instanceof Error ? err.message : 'Unable to update status in the cloud.');
+      void refreshCustomers();
     }
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget || deleteTarget.id === undefined) return;
+    if (!deleteTarget) return;
+    const revision = cloudRevisions[deleteTarget.uid];
+    if (!revision) { toast.error('Record revision is unavailable. Refresh and retry.'); return; }
     setDeleting(true);
     try {
-      await deleteCustomer(deleteTarget.id);
-      toast.success(`Deleted ${deleteTarget.legalName}.`);
+      const [salesOrders, salesInvoices] = await Promise.all([
+        listAllCloudRecords<{ customerUid?: string }>('salesOrders'),
+        listAllCloudRecords<{ customerUid?: string }>('salesInvoices')
+      ]);
+      const linked = salesOrders.some((entry) => entry.record.customerUid === deleteTarget.uid) || salesInvoices.some((entry) => entry.record.customerUid === deleteTarget.uid);
+      if (linked) throw new Error(`Cannot delete "${deleteTarget.legalName}" because it is linked to existing sales orders or invoices. Mark it inactive instead.`);
+      await applyCloudBatch([{ action: 'delete', table: 'customers', uid: deleteTarget.uid, expectedRevision: revision }]);
+      setCustomers((current) => (current ?? []).filter((item) => item.uid !== deleteTarget.uid));
+      setCloudRevisions((current) => { const next = { ...current }; delete next[deleteTarget.uid]; return next; });
+      toast.success(`Deleted ${deleteTarget.legalName} from the cloud.`);
       setDeleteTarget(null);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Unable to delete customer.');
+      toast.error(err instanceof Error ? err.message : 'Unable to delete customer from the cloud.');
+      void refreshCustomers();
     } finally {
       setDeleting(false);
     }
@@ -281,7 +320,12 @@ export function CustomersView() {
           </p>
         </div>
 
-        <Button type="button" onClick={openCreate} className="shrink-0">
+        <div className="flex gap-2">
+          <Button type="button" variant="outline" onClick={() => void refreshCustomers()} disabled={loadingCloudRecords} className="shrink-0">
+            <RefreshCw className={`h-4 w-4 ${loadingCloudRecords ? 'animate-spin' : ''}`} /> Refresh
+          </Button>
+        </div>
+          <Button type="button" onClick={openCreate} className="shrink-0">
           <Plus className="h-4 w-4" />
           Add Customer
         </Button>
@@ -317,7 +361,7 @@ export function CustomersView() {
           <div>
             <CardTitle>Customer Directory</CardTitle>
             <CardDescription>
-              {filtered.length} of {stats.total} customer records shown
+              {loadingCloudRecords ? 'Loading cloud records…' : `${filtered.length} of ${stats.total}`} customer records shown
             </CardDescription>
           </div>
 

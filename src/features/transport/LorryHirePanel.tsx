@@ -1,13 +1,12 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { FileText, Plus } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
-import { saveLorryHire } from '@/src/db/transport';
-import type { FreightCalculationMethod, LorryHireRecord } from '@/src/db/types';
+import type { FreightCalculationMethod, LorryHireRecord, Trip, Transporter, Vehicle, Driver } from '@/src/db/types';
 import { formatDateIN, formatINR, getTodayISO } from '@/src/lib/format';
 import { calculateFreightBreakdown } from '@/src/lib/transport';
+import { loadCloudLorryHires, saveCloudLorryHire, updateCloudLorryHire, cancelCloudLorryHire, type CloudLorryHire } from '@/src/lib/cloudLorryHire';
+import { listAllCloudRecords } from '@/src/lib/cloudData';
+import { loadCloudBusinessProfile } from '@/src/lib/cloudBusinessProfile';
 import { generateLorryHireVoucherPdf } from '@/src/lib/pdf/transportPdf';
 import { OrderDocumentPreviewModal } from '@/src/components/shared/OrderDocumentPreviewModal';
 import { Button } from '@/src/components/ui/button';
@@ -35,7 +34,7 @@ import { Textarea } from '@/src/components/ui/textarea';
 
 export function LorryHirePanel() {
   const [modalOpen, setModalOpen] = React.useState(false);
-  const [editing, setEditing] = React.useState<LorryHireRecord | null>(null);
+  const [editing, setEditing] = React.useState<CloudLorryHire | null>(null);
   const [previewOpen, setPreviewOpen] = React.useState(false);
   const [previewBytes, setPreviewBytes] = React.useState<Uint8Array | null>(null);
   const [previewTitle, setPreviewTitle] = React.useState('');
@@ -65,11 +64,35 @@ export function LorryHirePanel() {
   const [gstRate, setGstRate] = React.useState('');
   const [notes, setNotes] = React.useState('');
 
-  const vouchers = useLiveQuery(() => db.lorryHires.toArray(), []) ?? [];
-  const trips = useLiveQuery(() => db.trips.toArray(), []) ?? [];
-  const transporters = useLiveQuery(() => db.transporters.toArray(), []) ?? [];
-  const vehicles = useLiveQuery(() => db.vehicles.toArray(), []) ?? [];
-  const drivers = useLiveQuery(() => db.drivers.toArray(), []) ?? [];
+  const [vouchers, setVouchers] = React.useState<CloudLorryHire[]>([]);
+  const [trips, setTrips] = React.useState<Trip[]>([]);
+  const [transporters, setTransporters] = React.useState<Transporter[]>([]);
+  const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
+  const [drivers, setDrivers] = React.useState<Driver[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const refresh = React.useCallback(async () => {
+    setLoading(true);
+    try {
+      const [hireRows, tripRows, transporterRows, vehicleRows, driverRows] = await Promise.all([
+        loadCloudLorryHires(), listAllCloudRecords<Trip>('trips'), listAllCloudRecords<Transporter>('transporters'),
+        listAllCloudRecords<Vehicle>('vehicles'), listAllCloudRecords<Driver>('drivers'),
+      ]);
+      setVouchers(hireRows);
+      setTrips(tripRows.map((row) => row.record));
+      setTransporters(transporterRows.map((row) => row.record));
+      setVehicles(vehicleRows.map((row) => row.record));
+      setDrivers(driverRows.map((row) => row.record));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to load cloud Lorry Hire records.');
+    } finally { setLoading(false); }
+  }, []);
+  React.useEffect(() => { void refresh(); }, [refresh]);
+  React.useEffect(() => {
+    const onFocus = () => { if (document.visibilityState === 'visible') void refresh(); };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    return () => { window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onFocus); };
+  }, [refresh]);
 
   const liveCalc = calculateFreightBreakdown({
     method,
@@ -130,11 +153,40 @@ export function LorryHirePanel() {
     setUnit(t.unit || 'MT');
   };
 
+  const openEdit = (row: CloudLorryHire) => {
+    const lh = row.record;
+    if (lh.status !== 'confirmed') return;
+    setEditing(row);
+    setHireDate(lh.hireDate);
+    setTripUid(lh.tripUid || '');
+    setTransporterUid(lh.transporterUid || '');
+    setVehicleUid(lh.vehicleUid || '');
+    setVehicleFallback(lh.vehicleUid ? '' : lh.vehicleNumberSnapshot);
+    setDriverUid(lh.driverUid || '');
+    setDriverFallback(lh.driverUid ? '' : lh.driverNameSnapshot || '');
+    setOrigin(lh.originLocation);
+    setDestination(lh.destinationLocation);
+    setQuantity(String(lh.quantity));
+    setUnit(lh.unit || 'MT');
+    setDistanceKm(String(lh.distanceKm || 0));
+    setMethod(lh.freightMethod);
+    setRate(String(lh.freightRate));
+    setLoadingCharges(String(lh.loadingCharges));
+    setUnloadingCharges(String(lh.unloadingCharges));
+    setWaitingCharges(String(lh.waitingCharges));
+    setOtherExpenses(String(lh.otherExpenses));
+    setAdvancePaid(String(lh.advancePaid));
+    setGstApplicable(Boolean(lh.freightGstApplicable));
+    setGstTreatment(lh.freightGstTreatment === 'rcm' || lh.freightGstTreatment === 'forward_charge' ? lh.freightGstTreatment : 'none');
+    setGstRate(lh.freightGstRatePercent == null ? '' : String(lh.freightGstRatePercent));
+    setNotes(lh.notes || '');
+    setModalOpen(true);
+  };
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await saveLorryHire({
-        id: editing?.id,
+      const payload = {
         hireDate,
         tripUid: tripUid || undefined,
         transporterUid: transporterUid || undefined,
@@ -158,17 +210,33 @@ export function LorryHirePanel() {
         freightGstTreatment: gstApplicable ? gstTreatment : 'none',
         freightGstRatePercent: gstApplicable && gstRate.trim() !== '' ? Number(gstRate) : null,
         notes,
-      });
-      toast.success(editing ? 'Lorry hire voucher updated.' : 'Lorry hire voucher created & synced to trip.');
+      };
+      if (editing) {
+        await updateCloudLorryHire(editing, payload);
+        toast.success('Lorry Hire voucher updated in the cloud.');
+      } else {
+        await saveCloudLorryHire(payload);
+        toast.success('Lorry hire voucher created in the cloud.');
+      }
       setModalOpen(false);
+      await refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save lorry hire.');
     }
   };
 
+  const handleCancel = async (row: CloudLorryHire) => {
+    const reason = window.prompt('Enter cancellation reason (minimum 5 characters):');
+    if (reason === null) return;
+    try { await cancelCloudLorryHire(row, reason); toast.success('Lorry Hire voucher cancelled.'); await refresh(); }
+    catch (err) { toast.error(err instanceof Error ? err.message : 'Unable to cancel voucher.'); }
+  };
+
   const openPdf = async (lh: LorryHireRecord) => {
     try {
-      const biz = await getActiveBusinessProfile(db);
+      const fy = lh.financialYear;
+      const profile = await loadCloudBusinessProfile(fy);
+      const biz = profile.profiles.find((row) => row.record.isActive)?.record;
       const bytes = await generateLorryHireVoucherPdf(lh, biz);
       setPreviewTitle(`Lorry Hire Voucher — ${lh.voucherNumber}`);
       setPreviewFile(`${lh.voucherNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
@@ -210,14 +278,14 @@ export function LorryHirePanel() {
             {vouchers.length === 0 ? (
               <TableRow>
                 <TableCell colSpan={7} className="py-10 text-center text-sm text-muted-foreground">
-                  No lorry hire vouchers recorded yet.
+                  {loading ? 'Loading cloud vouchers…' : 'No lorry hire vouchers recorded yet.'}
                 </TableCell>
               </TableRow>
             ) : (
               vouchers
                 .slice()
-                .sort((a, b) => b.hireDate.localeCompare(a.hireDate))
-                .map((lh) => (
+                .sort((a, b) => b.record.hireDate.localeCompare(a.record.hireDate))
+                .map((row) => { const lh = row.record; return (
                   <TableRow key={lh.uid}>
                     <TableCell className="pl-5 font-mono text-xs font-semibold text-navy-900">
                       {lh.voucherNumber}
@@ -240,13 +308,15 @@ export function LorryHirePanel() {
                       {formatINR(lh.balancePayable)}
                     </TableCell>
                     <TableCell className="pr-5 text-right">
-                      <Button type="button" variant="ghost" size="sm" onClick={() => void openPdf(lh)}>
-                        <FileText className="h-3.5 w-3.5" />
-                        Voucher PDF
-                      </Button>
+                      <div className="flex justify-end gap-1">
+                        <Button type="button" variant="ghost" size="sm" onClick={() => void openPdf(lh)}>
+                          <FileText className="h-3.5 w-3.5" /> Voucher PDF
+                        </Button>
+                        {lh.status === 'confirmed' && <Button type="button" variant="ghost" size="sm" onClick={() => openEdit(row)}>Edit</Button>}\n                        {lh.status !== 'cancelled' && <Button type="button" variant="ghost" size="sm" onClick={() => void handleCancel(row)}>Cancel</Button>}
+                      </div>
                     </TableCell>
                   </TableRow>
-                ))
+                ); })
             )}
           </TableBody>
         </Table>

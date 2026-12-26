@@ -1,13 +1,10 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
-import { FileText, PackageCheck, Plus, Route } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
-import { createEwbFromDeliveryChallan } from '@/src/db/ewayBills';
-import { saveDeliveryChallan, saveDispatch } from '@/src/db/transport';
+import { FileText, PackageCheck, Plus, RefreshCw, Route } from 'lucide-react';
+import { listAllCloudRecords } from '@/src/lib/cloudData';
+import { acknowledgeCloudDeliveryChallan, issueCloudDeliveryChallan, loadCloudDispatchWorkspace, saveCloudDispatch, type CloudDispatch, type CloudDeliveryChallan } from '@/src/lib/cloudDispatches';
 import type { ModuleId } from '@/src/config/navigation';
-import type { DeliveryChallan, Dispatch, DispatchStatus } from '@/src/db/types';
+import type { BusinessProfile, DeliveryChallan, Dispatch, DispatchStatus } from '@/src/db/types';
 import { formatDateIN, getTodayISO } from '@/src/lib/format';
 import { ALLOWED_DISPATCH_TRANSITIONS, DISPATCH_STATUS_LABELS } from '@/src/lib/transport';
 import { generateDeliveryChallanPdf } from '@/src/lib/pdf/transportPdf';
@@ -40,7 +37,7 @@ interface DispatchesViewProps {
   onNavigate?: (id: ModuleId) => void;
 }
 
-export function DispatchesView({ onNavigate }: DispatchesViewProps) {
+export function DispatchesView(_props: DispatchesViewProps) {
   const [tab, setTab] = React.useState('dispatches');
   const [dispatchModal, setDispatchModal] = React.useState(false);
   const [editDispatch, setEditDispatch] = React.useState<Dispatch | null>(null);
@@ -89,11 +86,30 @@ export function DispatchesView({ onNavigate }: DispatchesViewProps) {
   const [cQty, setCQty] = React.useState('');
   const [cRemarks, setCRemarks] = React.useState('');
 
-  const dispatches = useLiveQuery(() => db.dispatches.toArray(), []) ?? [];
-  const challans = useLiveQuery(() => db.deliveryChallans.toArray(), []) ?? [];
-  const salesOrders = useLiveQuery(() => db.salesOrders.toArray(), []) ?? [];
-  const salesInvoices = useLiveQuery(() => db.salesInvoices.toArray(), []) ?? [];
-  const trips = useLiveQuery(() => db.trips.toArray(), []) ?? [];
+  const [dispatchRows, setDispatchRows] = React.useState<CloudDispatch[]>([]);
+  const [challanRows, setChallanRows] = React.useState<CloudDeliveryChallan[]>([]);
+  const [salesOrders, setSalesOrders] = React.useState<import('@/src/db/types').SalesOrder[]>([]);
+  const [salesInvoices, setSalesInvoices] = React.useState<import('@/src/db/types').SalesInvoice[]>([]);
+  const [trips, setTrips] = React.useState<import('@/src/db/types').Trip[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const refresh = React.useCallback(async (quiet = false) => {
+    if (quiet) setRefreshing(true); else setLoading(true);
+    try {
+      const data = await loadCloudDispatchWorkspace();
+      setDispatchRows(data.dispatches); setChallanRows(data.challans);
+      setSalesOrders(data.salesOrders); setSalesInvoices(data.salesInvoices); setTrips(data.trips);
+    } catch (error) { toast.error(error instanceof Error ? error.message : 'Unable to load cloud dispatch records.'); }
+    finally { setLoading(false); setRefreshing(false); }
+  }, []);
+  React.useEffect(() => { void refresh(); }, [refresh]);
+  React.useEffect(() => {
+    const onFocus = () => { if (document.visibilityState === 'visible') void refresh(true); };
+    window.addEventListener('focus', onFocus); document.addEventListener('visibilitychange', onFocus);
+    return () => { window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onFocus); };
+  }, [refresh]);
+  const dispatches = React.useMemo(() => dispatchRows.map(row => row.record), [dispatchRows]);
+  const challans = React.useMemo(() => challanRows.map(row => row.record), [challanRows]);
 
   const taxInvoices = salesInvoices.filter(
     (inv) => inv.documentKind === 'tax_invoice' && inv.status !== 'cancelled' && inv.status !== 'draft'
@@ -138,8 +154,9 @@ export function DispatchesView({ onNavigate }: DispatchesViewProps) {
   const handleSaveDispatch = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      const saved = await saveDispatch({
-        id: editDispatch?.id,
+      const current = editDispatch ? dispatchRows.find(row => row.uid === editDispatch.uid) : undefined;
+      if (editDispatch && !current) throw new Error('Dispatch revision unavailable. Refresh and retry.');
+      const saved = await saveCloudDispatch({
         dispatchDate: dDate,
         salesOrderUid: dSoUid || undefined,
         salesInvoiceUid: dInvUid || undefined,
@@ -153,12 +170,13 @@ export function DispatchesView({ onNavigate }: DispatchesViewProps) {
         returnedQuantityMT: Number(dRetQty) || 0,
         status: dStatus,
         notes: dNotes,
-      });
+      }, current);
       if (saved.invoiceRequirementWarning) {
         toast.warning(saved.invoiceRequirementWarning);
       }
-      toast.success(editDispatch ? 'Dispatch updated.' : 'Dispatch created.');
+      toast.success(editDispatch ? 'Dispatch updated in cloud.' : 'Dispatch created in cloud.');
       setDispatchModal(false);
+      await refresh(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save dispatch.');
     }
@@ -190,7 +208,7 @@ export function DispatchesView({ onNavigate }: DispatchesViewProps) {
   const handleSaveChallan = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await saveDeliveryChallan({
+      await issueCloudDeliveryChallan({
         challanDate: cDate,
         reasonForMovement: cReason,
         salesOrderUid: cSoUid || undefined,
@@ -219,10 +237,10 @@ export function DispatchesView({ onNavigate }: DispatchesViewProps) {
           },
         ],
         remarks: cRemarks,
-        status: 'issued',
       });
-      toast.success('Delivery Challan issued (distinct non-invoice document).');
+      toast.success('Delivery Challan issued to cloud (distinct non-invoice document).');
       setChallanModal(false);
+      await refresh(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create Delivery Challan.');
     }
@@ -230,7 +248,9 @@ export function DispatchesView({ onNavigate }: DispatchesViewProps) {
 
   const openChallanPdf = async (dc: DeliveryChallan) => {
     try {
-      const biz = await getActiveBusinessProfile(db);
+      const profiles = await listAllCloudRecords<BusinessProfile>('businessProfiles');
+      const biz = profiles.map(row => row.record).find(profile => profile.isActive);
+      if (!biz) throw new Error('No active business profile is available in the cloud.');
       const bytes = await generateDeliveryChallanPdf(dc, biz);
       setPreviewTitle(`Delivery Challan — ${dc.challanNumber}`);
       setPreviewFile(`${dc.challanNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
@@ -241,34 +261,14 @@ export function DispatchesView({ onNavigate }: DispatchesViewProps) {
     }
   };
 
-  const handlePrepareEwb = async (dc: DeliveryChallan) => {
-    try {
-      const ewb = await createEwbFromDeliveryChallan(dc.uid);
-      toast.success(`Prepared E-Way Bill draft ${ewb.localRefNumber} from Challan.`);
-      onNavigate?.('eway-bill');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Could not prepare E-Way Bill.');
-    }
-  };
-
   const handleAckChallan = async () => {
     if (!ackChallan) return;
     try {
-      await saveDeliveryChallan({
-        id: ackChallan.id,
-        challanDate: ackChallan.challanDate,
-        reasonForMovement: ackChallan.reasonForMovement,
-        consigneeName: ackChallan.consigneeName,
-        deliveryAddress: ackChallan.deliveryAddress,
-        transporterName: ackChallan.transporterName,
-        vehicleNumber: ackChallan.vehicleNumber,
-        items: ackChallan.items,
-        customerAcknowledgedBy: ackBy,
-        acknowledgedDate: ackDate,
-        deliveryDate: ackDate,
-        status: 'delivered',
-      });
-      toast.success('Customer acknowledgement recorded.');
+      const current = challanRows.find(row => row.uid === ackChallan.uid);
+      if (!current) throw new Error('Challan revision unavailable. Refresh and retry.');
+      await acknowledgeCloudDeliveryChallan(current, ackBy, ackDate);
+      toast.success('Customer acknowledgement saved to cloud.');
+      await refresh(true);
       setAckChallan(null);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to record acknowledgement.');
@@ -294,6 +294,7 @@ export function DispatchesView({ onNavigate }: DispatchesViewProps) {
       </div>
 
       <Tabs value={tab} onValueChange={setTab} className="space-y-4">
+        {loading && <p className="text-xs text-muted-foreground">Loading dispatches and challans from cloud…</p>}
         <TabsList>
           <TabsTrigger value="dispatches">Dispatches ({dispatches.length})</TabsTrigger>
           <TabsTrigger value="challans">Delivery Challans ({challans.length})</TabsTrigger>
@@ -308,10 +309,13 @@ export function DispatchesView({ onNavigate }: DispatchesViewProps) {
                   Link dispatches to sales orders, trips, invoices (optional workflow warning), and challans.
                 </CardDescription>
               </div>
-              <Button type="button" onClick={openNewDispatch}>
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => void refresh(true)} disabled={refreshing} title="Refresh cloud records"><RefreshCw className="h-4 w-4" /></Button>
+                <Button type="button" onClick={openNewDispatch}>
                 <Plus className="h-4 w-4" />
                 New Dispatch
-              </Button>
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="px-0 pb-0">
               <Table>
@@ -390,10 +394,13 @@ export function DispatchesView({ onNavigate }: DispatchesViewProps) {
                   FY-numbered movement documents clearly marked &ldquo;Not a Tax Invoice&rdquo;.
                 </CardDescription>
               </div>
-              <Button type="button" onClick={() => openNewChallan()}>
+              <div className="flex gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => void refresh(true)} disabled={refreshing} title="Refresh cloud records"><RefreshCw className="h-4 w-4" /></Button>
+                <Button type="button" onClick={() => openNewChallan()}>
                 <Plus className="h-4 w-4" />
                 Issue Delivery Challan
-              </Button>
+                </Button>
+              </div>
             </CardHeader>
             <CardContent className="px-0 pb-0">
               <Table>
@@ -452,12 +459,9 @@ export function DispatchesView({ onNavigate }: DispatchesViewProps) {
                                 Acknowledge
                               </Button>
                             )}
-                            {!dc.ewayBillUid && (
-                              <Button type="button" variant="ghost" size="sm" onClick={() => void handlePrepareEwb(dc)}>
-                                <Route className="h-3.5 w-3.5" />
-                                EWB
-                              </Button>
-                            )}
+                            <Button type="button" variant="ghost" size="sm" disabled title="E-Way Bill cloud linking is the next migration group">
+                              <Route className="h-3.5 w-3.5" /> EWB
+                            </Button>
                             <Button type="button" variant="ghost" size="sm" onClick={() => void openChallanPdf(dc)}>
                               <FileText className="h-3.5 w-3.5" />
                               PDF

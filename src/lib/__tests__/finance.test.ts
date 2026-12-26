@@ -5,6 +5,8 @@ import {
   computeAgeingBucket,
   computeFinancialReport,
   computeUnifiedExpenses,
+  getSalesInvoiceAdjustedTotal,
+  getSalesInvoiceAdjustedOutstanding,
   validateAdvanceAllocation,
   validatePaymentAllocation,
 } from '../finance';
@@ -176,6 +178,60 @@ function makePurchaseInvoice(overrides: Partial<PurchaseInvoice>): PurchaseInvoi
 }
 
 describe('Bundle 6 Financial Calculation Engine', () => {
+  it('updates and reverses transporter advance balances on Lorry Hire vouchers', async () => {
+    const { applyLorryHireAdvance, reverseLorryHireAdvance } = await import('../finance');
+    const hire = {
+      uid: 'hire_adv', createdAt: '2026-04-01T00:00:00Z', updatedAt: '2026-04-01T00:00:00Z',
+      voucherNumber: 'SL-LH/2026-27/0002', financialYear: '2026-27', hireDate: '2026-04-01',
+      transporterUid: 'trans_1', transporterNameSnapshot: 'Balaji Carriers', vehicleNumberSnapshot: 'AP09XX1111',
+      driverNameSnapshot: 'Raju', originLocation: 'Kadapa', destinationLocation: 'Guntur', quantity: 10, unit: 'MT',
+      freightMethod: 'per_trip', freightRate: 10000, agreedFreight: 10000, loadingCharges: 0, unloadingCharges: 0,
+      waitingCharges: 0, otherExpenses: 0, totalPayableBeforeTax: 10000, freightGstApplicable: false,
+      freightGstAmount: 0, grandTotalPayable: 10000, advancePaid: 1000, balancePayable: 9000,
+      paymentStatus: 'partial', status: 'confirmed', notes: '',
+    } as LorryHireRecord;
+    const adjusted = applyLorryHireAdvance(hire, 4000);
+    expect(adjusted.advancePaid).toBe(5000);
+    expect(adjusted.balancePayable).toBe(5000);
+    expect(adjusted.paymentStatus).toBe('partial');
+    const restored = reverseLorryHireAdvance(adjusted, 4000);
+    expect(restored.advancePaid).toBe(1000);
+    expect(restored.balancePayable).toBe(9000);
+    expect(restored.paymentStatus).toBe('partial');
+    expect(() => applyLorryHireAdvance(hire, 10000)).toThrow(/outstanding/);
+  });
+
+  it('only permits active Lorry Hire vouchers linked to the selected transporter', async () => {
+    const { isLorryHireEligibleForTransporterPayment, getLorryHireOutstanding } = await import('../finance');
+    const hire = {
+      uid: 'hire_1', createdAt: '2026-04-01T00:00:00Z', updatedAt: '2026-04-01T00:00:00Z',
+      voucherNumber: 'SL-LH/2026-27/0001', transporterUid: 'trans_1', status: 'confirmed',
+      balancePayable: 8500, grandTotalPayable: 10000, totalPayableBeforeTax: 9500,
+    } as any;
+    expect(isLorryHireEligibleForTransporterPayment(hire, 'transporter_payment', 'trans_1')).toBe(true);
+    expect(isLorryHireEligibleForTransporterPayment(hire, 'transporter_payment', 'trans_2')).toBe(false);
+    expect(isLorryHireEligibleForTransporterPayment(hire, 'transport_advance', 'trans_1')).toBe(false);
+    expect(isLorryHireEligibleForTransporterPayment({ ...hire, status: 'cancelled' }, 'transporter_payment', 'trans_1')).toBe(false);
+    expect(getLorryHireOutstanding(hire)).toBe(8500);
+  });
+
+  it('only permits supplier-linked posted expenses for supplier payment settlement', async () => {
+    const { isSupplierExpenseEligibleForPayment, getExpenseOutstanding } = await import('../finance');
+    const base = {
+      uid: 'exp_1', createdAt: '2026-04-01T00:00:00Z', updatedAt: '2026-04-01T00:00:00Z',
+      expenseNumber: 'SL-EXP/2026-27/0001', financialYear: '2026-27', expenseDate: '2026-04-01',
+      category: 'office_expenses' as const, amount: 1200, paidAmount: 200, balanceDue: 1000,
+      paymentMode: 'bank_transfer' as const, paidTo: 'Deccan Quarry', vendorUid: 'sup_1',
+      vendorType: 'supplier' as const, status: 'posted' as const, notes: '',
+    };
+    expect(isSupplierExpenseEligibleForPayment(base, 'supplier_payment', 'sup_1')).toBe(true);
+    expect(isSupplierExpenseEligibleForPayment(base, 'supplier_payment', 'sup_2')).toBe(false);
+    expect(isSupplierExpenseEligibleForPayment(base, 'other_payment', 'sup_1')).toBe(false);
+    expect(isSupplierExpenseEligibleForPayment({ ...base, status: 'cancelled' }, 'supplier_payment', 'sup_1')).toBe(false);
+    expect(getExpenseOutstanding(base)).toBe(1000);
+    expect(getExpenseOutstanding({ ...base, balanceDue: undefined })).toBe(1000);
+  });
+
   it('validates payment allocations, blocks duplicates, and rejects over-allocation', () => {
     const ok = validatePaymentAllocation({
       paymentAmount: 60000,
@@ -298,6 +354,64 @@ describe('Bundle 6 Financial Calculation Engine', () => {
     });
     expect(supLedger.closingBalance).toBe(15750);
     expect(supLedger.closingSide).toBe('Cr');
+  });
+
+  it('applies finalized credit and debit notes to customer receivable and ageing without mutating the original invoice', () => {
+    const invoice = makeSalesInvoice({ uid: 'note_base', totalAmount: 21000, receivedAmount: 5000, balanceDue: 16000 });
+    const credit = makeSalesInvoice({
+      uid: 'cn_final', invoiceNumber: 'CN-001', documentKind: 'credit_note', originalInvoiceUid: invoice.uid,
+      status: 'finalized', totalAmount: 3000, receivedAmount: 0, balanceDue: 0,
+    });
+    const debit = makeSalesInvoice({
+      uid: 'dn_final', invoiceNumber: 'DN-001', documentKind: 'debit_note', originalInvoiceUid: invoice.uid,
+      status: 'finalized', totalAmount: 1000, receivedAmount: 0, balanceDue: 0,
+    });
+    const draftCredit = makeSalesInvoice({
+      uid: 'cn_draft', invoiceNumber: 'CN-DRAFT', documentKind: 'credit_note', originalInvoiceUid: invoice.uid,
+      status: 'draft', totalAmount: 9000, receivedAmount: 0, balanceDue: 0,
+    });
+    const docs = [invoice, credit, debit, draftCredit];
+    expect(getSalesInvoiceAdjustedTotal(invoice, docs)).toBe(19000);
+    expect(getSalesInvoiceAdjustedOutstanding(invoice, docs)).toBe(14000);
+    const ledger = buildCustomerLedger({
+      customer: makeCustomer(), salesInvoices: docs, payments: [], advances: [], advanceAllocations: [],
+      openingBalances: [], adjustments: [], asOfDate: '2026-05-01',
+    });
+    expect(ledger.closingBalance).toBe(19000);
+    expect(ledger.outstandingInvoices).toHaveLength(1);
+    expect(ledger.outstandingInvoices[0].balanceDue).toBe(14000);
+    expect(ledger.outstandingInvoices[0].noteAdjustment).toBe(-2000);
+    expect(invoice.balanceDue).toBe(16000);
+  });
+
+  it('filters customer and supplier statements by financial year and date range', () => {
+    const customerLedger = buildCustomerLedger({
+      customer: makeCustomer(),
+      salesInvoices: [
+        makeSalesInvoice({ uid: 'old_fy', invoiceNumber: 'OLD', financialYear: '2025-26', invoiceDate: '2026-03-20', totalAmount: 5000, balanceDue: 5000 }),
+        makeSalesInvoice({ uid: 'before_range', invoiceNumber: 'BEFORE', invoiceDate: '2026-04-05', totalAmount: 7000, balanceDue: 7000 }),
+        makeSalesInvoice({ uid: 'inside_range', invoiceNumber: 'INSIDE', invoiceDate: '2026-04-20', totalAmount: 9000, balanceDue: 9000 }),
+        makeSalesInvoice({ uid: 'after_range', invoiceNumber: 'AFTER', invoiceDate: '2026-05-02', totalAmount: 11000, balanceDue: 11000 }),
+      ],
+      payments: [], advances: [], advanceAllocations: [], openingBalances: [], adjustments: [],
+      asOfDate: '2026-04-30', financialYear: '2026-27', dateFrom: '2026-04-10', dateTo: '2026-04-30',
+    });
+    expect(customerLedger.entries.map((entry) => entry.reference)).toEqual(['INSIDE']);
+    expect(customerLedger.closingBalance).toBe(9000);
+
+    const supplierLedger = buildSupplierLedger({
+      supplier: makeSupplier(),
+      purchaseInvoices: [
+        makePurchaseInvoice({ uid: 'old_supplier_fy', invoiceNumber: 'OLD-PI', financialYear: '2025-26', invoiceDate: '2026-03-20', totalAmount: 4000, balanceDue: 4000 }),
+        makePurchaseInvoice({ uid: 'inside_supplier_range', invoiceNumber: 'IN-PI', invoiceDate: '2026-04-20', totalAmount: 8000, balanceDue: 8000 }),
+        makePurchaseInvoice({ uid: 'after_supplier_range', invoiceNumber: 'AF-PI', invoiceDate: '2026-05-02', totalAmount: 12000, balanceDue: 12000 }),
+      ],
+      payments: [], advances: [], advanceAllocations: [], openingBalances: [], adjustments: [],
+      asOfDate: '2026-04-30', financialYear: '2026-27', dateFrom: '2026-04-10', dateTo: '2026-04-30',
+    });
+    expect(supplierLedger.entries.map((entry) => entry.reference)).toEqual(['IN-PI (Bill: MILL-01)']);
+    expect(supplierLedger.closingBalance).toBe(8000);
+    expect(supplierLedger.closingSide).toBe('Cr');
   });
 
   it('deduplicates lorry freight across manual expenses, lorry hires, and trip sheets', () => {

@@ -1,9 +1,8 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
-import { Plus, Pencil, Trash2, MapPin, Copy, Power } from 'lucide-react';
-import { db, createUid } from '@/src/db/database';
-import { deleteSupplier, saveSupplier, toggleSupplierActive } from '@/src/db/masters';
+import { Plus, Pencil, Trash2, MapPin, Copy, Power, RefreshCw } from 'lucide-react';
+import { createUid } from '@/src/db/database';
+import { listAllCloudRecords, saveCloudRecord, applyCloudBatch } from '@/src/lib/cloudData';
 import type { AddressBlock, Supplier, SupplierLocation } from '@/src/db/types';
 import { formatINR } from '@/src/lib/format';
 import { supplierSchema } from '@/src/lib/validation';
@@ -46,10 +45,24 @@ const DEFAULT_ADDRESS: AddressBlock = {
 type FilterMode = 'all' | 'active' | 'inactive' | 'gst';
 
 export function SuppliersView() {
-  const suppliers = useLiveQuery(
-    () => db.suppliers.orderBy('factoryName').toArray(),
-    []
-  );
+  const [suppliers, setSuppliers] = React.useState<Supplier[]>();
+  const [cloudRevisions, setCloudRevisions] = React.useState<Record<string, number>>({});
+  const [loadingCloudRecords, setLoadingCloudRecords] = React.useState(true);
+
+  const refreshSuppliers = React.useCallback(async () => {
+    setLoadingCloudRecords(true);
+    try {
+      const records = await listAllCloudRecords<Supplier>('suppliers');
+      setSuppliers(records.map((item) => item.record).sort((a, b) => a.factoryName.localeCompare(b.factoryName)));
+      setCloudRevisions(Object.fromEntries(records.map((item) => [item.uid, item.revision])));
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Unable to load suppliers from the cloud.');
+    } finally {
+      setLoadingCloudRecords(false);
+    }
+  }, []);
+
+  React.useEffect(() => { void refreshSuppliers(); }, [refreshSuppliers]);
 
   const [search, setSearch] = React.useState('');
   const [filter, setFilter] = React.useState<FilterMode>('all');
@@ -204,41 +217,65 @@ export function SuppliersView() {
 
     setSaving(true);
     try {
-      await saveSupplier({
-        id: editing?.id,
-        uid: editing?.uid,
+      const now = new Date().toISOString();
+      const uid = editing?.uid ?? createUid('sup');
+      const record: Supplier = {
+        ...(editing ?? {}),
+        uid,
+        createdAt: editing?.createdAt ?? now,
+        updatedAt: now,
         ...parsed.data,
-      });
-      toast.success(editing ? 'Supplier updated.' : 'Supplier added.');
+      };
+      const expectedRevision = editing ? cloudRevisions[uid] : 0;
+      if (expectedRevision === undefined) throw new Error('Record revision is unavailable. Refresh and retry.');
+      const result = await saveCloudRecord('suppliers', record, expectedRevision);
+      setCloudRevisions((current) => ({ ...current, [uid]: result.revision }));
+      setSuppliers((current) => [...(current ?? []).filter((item) => item.uid !== uid), record].sort((a, b) => a.factoryName.localeCompare(b.factoryName)));
+      toast.success(editing ? 'Supplier updated in the cloud.' : 'Supplier added to the cloud.');
       setModalOpen(false);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Unable to save supplier.');
+      toast.error(err instanceof Error ? err.message : 'Unable to save supplier to the cloud.');
+      void refreshSuppliers();
     } finally {
       setSaving(false);
     }
   };
 
   const handleToggleActive = async (supplier: Supplier) => {
-    if (supplier.id === undefined) return;
+    const revision = cloudRevisions[supplier.uid];
+    if (!revision) { toast.error('Record revision is unavailable. Refresh and retry.'); return; }
+    const updated = { ...supplier, isActive: !supplier.isActive, updatedAt: new Date().toISOString() };
     try {
-      const next = await toggleSupplierActive(supplier.id);
-      toast.success(
-        next ? `Activated ${supplier.factoryName}.` : `Deactivated ${supplier.factoryName}.`
-      );
+      const result = await saveCloudRecord('suppliers', updated, revision);
+      setCloudRevisions((current) => ({ ...current, [supplier.uid]: result.revision }));
+      setSuppliers((current) => (current ?? []).map((item) => item.uid === supplier.uid ? updated : item));
+      toast.success(updated.isActive ? `Activated ${supplier.factoryName}.` : `Deactivated ${supplier.factoryName}.`);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Unable to update status.');
+      toast.error(err instanceof Error ? err.message : 'Unable to update status in the cloud.');
+      void refreshSuppliers();
     }
   };
 
   const handleConfirmDelete = async () => {
-    if (!deleteTarget || deleteTarget.id === undefined) return;
+    if (!deleteTarget) return;
+    const revision = cloudRevisions[deleteTarget.uid];
+    if (!revision) { toast.error('Record revision is unavailable. Refresh and retry.'); return; }
     setDeleting(true);
     try {
-      await deleteSupplier(deleteTarget.id);
-      toast.success(`Deleted ${deleteTarget.factoryName}.`);
+      const [purchaseOrders, purchaseInvoices] = await Promise.all([
+        listAllCloudRecords<{ supplierUid?: string }>('purchaseOrders'),
+        listAllCloudRecords<{ supplierUid?: string }>('purchaseInvoices')
+      ]);
+      const linked = purchaseOrders.some((entry) => entry.record.supplierUid === deleteTarget.uid) || purchaseInvoices.some((entry) => entry.record.supplierUid === deleteTarget.uid);
+      if (linked) throw new Error(`Cannot delete "${deleteTarget.factoryName}" because it is linked to existing purchase orders or invoices. Mark it inactive instead.`);
+      await applyCloudBatch([{ action: 'delete', table: 'suppliers', uid: deleteTarget.uid, expectedRevision: revision }]);
+      setSuppliers((current) => (current ?? []).filter((item) => item.uid !== deleteTarget.uid));
+      setCloudRevisions((current) => { const next = { ...current }; delete next[deleteTarget.uid]; return next; });
+      toast.success(`Deleted ${deleteTarget.factoryName} from the cloud.`);
       setDeleteTarget(null);
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Unable to delete supplier.');
+      toast.error(err instanceof Error ? err.message : 'Unable to delete supplier from the cloud.');
+      void refreshSuppliers();
     } finally {
       setDeleting(false);
     }
@@ -292,7 +329,12 @@ export function SuppliersView() {
           </p>
         </div>
 
-        <Button type="button" onClick={openCreate} className="shrink-0">
+        <div className="flex gap-2">
+          <Button type="button" variant="outline" onClick={() => void refreshSuppliers()} disabled={loadingCloudRecords} className="shrink-0">
+            <RefreshCw className={`h-4 w-4 ${loadingCloudRecords ? 'animate-spin' : ''}`} /> Refresh
+          </Button>
+        </div>
+          <Button type="button" onClick={openCreate} className="shrink-0">
           <Plus className="h-4 w-4" />
           Add Supplier
         </Button>
@@ -329,7 +371,7 @@ export function SuppliersView() {
           <div>
             <CardTitle>Factory Directory</CardTitle>
             <CardDescription>
-              {filtered.length} of {stats.total} supplier records shown
+              {loadingCloudRecords ? 'Loading cloud records…' : `${filtered.length} of ${stats.total}`} supplier records shown
             </CardDescription>
           </div>
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center">

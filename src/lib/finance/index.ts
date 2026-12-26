@@ -163,6 +163,75 @@ export interface AllocationValidationItem {
   eligibleOutstanding: number;
 }
 
+export function isSupplierExpenseEligibleForPayment(expense: ExpenseRecord, paymentType: string, supplierUid: string): boolean {
+  return paymentType === 'supplier_payment' &&
+    expense.status !== 'cancelled' &&
+    expense.vendorType === 'supplier' &&
+    expense.vendorUid === supplierUid;
+}
+
+export function isLorryHireEligibleForTransporterPayment(hire: LorryHireRecord, paymentType: string, transporterUid: string): boolean {
+  return paymentType === 'transporter_payment' &&
+    hire.status === 'confirmed' &&
+    hire.transporterUid === transporterUid;
+}
+
+export function applyLorryHireAdvance(hire: LorryHireRecord, amount: number): LorryHireRecord {
+  const value = roundCurrency(amount);
+  if (!Number.isFinite(value) || value <= 0) throw new Error('Advance adjustment must be greater than zero.');
+  const outstanding = getLorryHireOutstanding(hire);
+  if (value > outstanding + 0.01) throw new Error('Advance adjustment exceeds the Lorry Hire outstanding balance.');
+  const advancePaid = roundCurrency((hire.advancePaid ?? 0) + value);
+  const balancePayable = roundCurrency(Math.max(0, outstanding - value));
+  const total = roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax);
+  return { ...hire, advancePaid, balancePayable, paymentStatus: balancePayable <= 0.01 && total > 0 ? 'paid' : 'partial' };
+}
+
+export function reverseLorryHireAdvance(hire: LorryHireRecord, amount: number): LorryHireRecord {
+  const value = roundCurrency(amount);
+  if (!Number.isFinite(value) || value <= 0) throw new Error('Advance reversal must be greater than zero.');
+  const advancePaid = roundCurrency(hire.advancePaid ?? 0);
+  if (value > advancePaid + 0.01) throw new Error('Advance reversal exceeds the amount adjusted against this Lorry Hire voucher.');
+  const total = roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax);
+  const nextAdvancePaid = roundCurrency(Math.max(0, advancePaid - value));
+  const balancePayable = roundCurrency(Math.min(total - nextAdvancePaid, (hire.balancePayable ?? getLorryHireOutstanding(hire)) + value));
+  return { ...hire, advancePaid: nextAdvancePaid, balancePayable, paymentStatus: balancePayable <= 0.01 && total > 0 ? 'paid' : balancePayable < total - 0.01 ? 'partial' : 'unpaid' };
+}
+
+/** Apply a transporter payout to a confirmed Lorry Hire voucher. */
+export function applyLorryHirePayment(hire: LorryHireRecord, amount: number): LorryHireRecord {
+  const value = roundCurrency(amount);
+  if (!Number.isFinite(value) || value <= 0) throw new Error('Lorry Hire payment must be greater than zero.');
+  const outstanding = getLorryHireOutstanding(hire);
+  if (value > outstanding + 0.01) throw new Error('Payment exceeds the Lorry Hire outstanding balance.');
+  const balancePayable = roundCurrency(Math.max(0, outstanding - value));
+  const total = roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax);
+  return { ...hire, balancePayable, paymentStatus: balancePayable <= 0.01 && total > 0 ? 'paid' : 'partial' };
+}
+
+/** Restore only the amount previously settled by payment; advance adjustments remain untouched. */
+export function reverseLorryHirePayment(hire: LorryHireRecord, amount: number): LorryHireRecord {
+  const value = roundCurrency(amount);
+  if (!Number.isFinite(value) || value <= 0) throw new Error('Lorry Hire payment reversal must be greater than zero.');
+  const total = roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax);
+  const advancePaid = roundCurrency(hire.advancePaid ?? 0);
+  const outstanding = getLorryHireOutstanding(hire);
+  const paymentSettled = roundCurrency(Math.max(0, total - advancePaid - outstanding));
+  if (value > paymentSettled + 0.01) throw new Error('Payment reversal exceeds the amount settled by transporter payouts.');
+  const balancePayable = roundCurrency(Math.min(Math.max(0, total - advancePaid), outstanding + value));
+  return { ...hire, balancePayable, paymentStatus: balancePayable <= 0.01 && total > 0 ? 'paid' : balancePayable < total - 0.01 ? 'partial' : 'unpaid' };
+}
+
+export function getLorryHireOutstanding(hire: LorryHireRecord): number {
+  const outstanding = hire.balancePayable ?? hire.grandTotalPayable ?? hire.totalPayableBeforeTax;
+  return roundCurrency(Math.max(0, outstanding));
+}
+
+export function getExpenseOutstanding(expense: ExpenseRecord): number {
+  const outstanding = expense.balanceDue ?? (expense.amount - (expense.paidAmount ?? 0));
+  return roundCurrency(Math.max(0, outstanding));
+}
+
 export function validatePaymentAllocation(params: {
   paymentAmount: number;
   allocations: AllocationValidationItem[];
@@ -273,6 +342,23 @@ export function getSalesInvoiceCreditDebitAdjustments(
     debitNotesTotal,
     netAdjustment: roundCurrency(debitNotesTotal - creditNotesTotal),
   };
+}
+
+/** Effective receivable after posted credit/debit notes, before receipts or advances. */
+export function getSalesInvoiceAdjustedTotal(
+  invoice: SalesInvoice,
+  allSalesInvoices: SalesInvoice[]
+): number {
+  const adjustment = getSalesInvoiceCreditDebitAdjustments(invoice.uid, allSalesInvoices);
+  return roundCurrency(Math.max(0, invoice.totalAmount + adjustment.netAdjustment));
+}
+
+/** Outstanding customer receivable after posted notes and receipts already allocated to the invoice. */
+export function getSalesInvoiceAdjustedOutstanding(
+  invoice: SalesInvoice,
+  allSalesInvoices: SalesInvoice[]
+): number {
+  return roundCurrency(Math.max(0, getSalesInvoiceAdjustedTotal(invoice, allSalesInvoices) - (invoice.receivedAmount ?? 0)));
 }
 
 // ============================================================
@@ -532,7 +618,12 @@ export function buildCustomerLedger(params: {
 
   // Explicit opening balances only (never invented)
   const partyOBs = params.openingBalances.filter(
-    (ob) => ob.accountType === 'customer' && ob.partyUid === customer.uid && ob.status === 'active'
+    (ob) =>
+      ob.accountType === 'customer' &&
+      ob.partyUid === customer.uid &&
+      ob.status === 'active' &&
+      (!params.financialYear || params.financialYear === 'all' || ob.financialYear === params.financialYear) &&
+      (!params.dateTo || ob.effectiveDate <= params.dateTo)
   );
   for (const ob of partyOBs) {
     rawEntries.push({
@@ -555,6 +646,7 @@ export function buildCustomerLedger(params: {
   for (const inv of custInvoices) {
     if (isFinalizedSalesInvoice(inv)) {
       const dueDate = inv.dueDate || inv.invoiceDate;
+      const adjustedOutstanding = getSalesInvoiceAdjustedOutstanding(inv, custInvoices);
       if (
         isInDateRange(inv.invoiceDate, {
           financialYear: params.financialYear,
@@ -573,15 +665,15 @@ export function buildCustomerLedger(params: {
           debit: roundCurrency(inv.totalAmount),
           credit: 0,
           dueDate,
-          outstanding: roundCurrency(inv.balanceDue),
+          outstanding: adjustedOutstanding,
         });
       }
 
-      if (inv.balanceDue > 0.01) {
+      if (adjustedOutstanding > 0.01) {
         const adj = getSalesInvoiceCreditDebitAdjustments(inv.uid, custInvoices);
         const { bucket, daysOverdue } = computeAgeingBucket(dueDate, params.asOfDate);
-        ageing[bucket] = roundCurrency(ageing[bucket] + inv.balanceDue);
-        ageing.total = roundCurrency(ageing.total + inv.balanceDue);
+        ageing[bucket] = roundCurrency(ageing[bucket] + adjustedOutstanding);
+        ageing.total = roundCurrency(ageing.total + adjustedOutstanding);
         outstandingInvoices.push({
           uid: inv.uid,
           number: inv.invoiceNumber,
@@ -590,7 +682,7 @@ export function buildCustomerLedger(params: {
           originalAmount: roundCurrency(inv.totalAmount),
           noteAdjustment: adj.netAdjustment,
           settledAmount: roundCurrency(inv.receivedAmount),
-          balanceDue: roundCurrency(inv.balanceDue),
+          balanceDue: adjustedOutstanding,
           daysOverdue,
           bucket,
           status: inv.status,
@@ -766,7 +858,12 @@ export function buildSupplierLedger(params: {
   const rawEntries: Array<Omit<LedgerEntry, 'runningBalance' | 'balanceSide'>> = [];
 
   const partyOBs = params.openingBalances.filter(
-    (ob) => ob.accountType === 'supplier' && ob.partyUid === supplier.uid && ob.status === 'active'
+    (ob) =>
+      ob.accountType === 'supplier' &&
+      ob.partyUid === supplier.uid &&
+      ob.status === 'active' &&
+      (!params.financialYear || params.financialYear === 'all' || ob.financialYear === params.financialYear) &&
+      (!params.dateTo || ob.effectiveDate <= params.dateTo)
   );
   for (const ob of partyOBs) {
     rawEntries.push({
