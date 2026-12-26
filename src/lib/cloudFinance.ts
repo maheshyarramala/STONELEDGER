@@ -65,7 +65,7 @@ function targetUpdate(type:TargetType,row:CloudRecord<Target>,amount:number,now:
   const paid=roundCurrency(Math.max(0,(type==="sales_invoice"?(r.receivedAmount??0):(r.paidAmount??0))+amount));
   const effectiveTotal=type==="sales_invoice"?getSalesInvoiceAdjustedTotal(r as SalesInvoice,allSalesInvoices):r.totalAmount;
   const balance=roundCurrency(Math.max(0,effectiveTotal-paid));
-  const status=r.status==="cancelled"?"cancelled":balance<=.01&&r.totalAmount>0?"paid":paid>.01?"partially_paid":"finalized";
+  const status=r.status==="cancelled"?"cancelled":balance<=.01&&(effectiveTotal>0||paid>.01)?"paid":paid>.01?"partially_paid":"finalized";
   return {...r,...(type==="sales_invoice"?{receivedAmount:paid}:{paidAmount:paid}),balanceDue:balance,status,updatedAt:now};
  }
  if(type==="lorry_hire"){
