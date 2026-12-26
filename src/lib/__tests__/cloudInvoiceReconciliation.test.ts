@@ -132,7 +132,7 @@ describe("cloud invoice reconciliation", () => {
 
   it("reconciles Lorry Hire balances against active payout and advance allocation rows", () => {
     const hire = { uid:"lh-1", voucherNumber:"LHV-001", status:"confirmed", transporterUid:"tr-1", grandTotalPayable:1000, advancePaid:200, balancePayable:300 } as any;
-    const payout = { uid:"pay-t", referenceNumber:"TPV-001", status:"posted", partyType:"transporter", paymentType:"transporter_payment", partyUid:"tr-1" } as PaymentRecord;
+    const payout = { uid:"pay-t", referenceNumber:"TPV-001", status:"posted", partyType:"transporter", paymentType:"transporter_payment", partyUid:"tr-1", amount:500 } as PaymentRecord;
     const advance = { uid:"adv-t", advanceNumber:"ADV-T", status:"partially_adjusted", partyType:"transporter", direction:"paid", partyUid:"tr-1", originalAmount:500, adjustedAmount:200, availableBalance:300 } as AdvanceRecord;
     const issues = reconcileCloudTransporterSettlements({ lorryHires:[hire], payments:[payout], paymentAllocations:[{uid:"pa-1",paymentUid:"pay-t",paymentRefNumber:"TPV-001",targetType:"lorry_hire",targetUid:"lh-1",partyType:"transporter",partyUid:"tr-1",allocatedAmount:500,status:"active"} as any], advances:[advance], advanceAllocations:[{uid:"aa-t",advanceUid:"adv-t",advanceNumber:"ADV-T",targetType:"lorry_hire",targetUid:"lh-1",partyType:"transporter",partyUid:"tr-1",allocatedAmount:200,status:"active"} as any] });
     expect(issues).toEqual([]);
