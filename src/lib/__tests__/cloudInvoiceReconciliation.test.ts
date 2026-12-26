@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reconcileCloudInvoices, reconcileCloudTransporterSettlements } from "../cloudInvoiceReconciliation";
-import type { PaymentRecord, PaymentEventRecord, PaymentAllocationRecord, PurchaseInvoice, SalesInvoice, AdvanceRecord, AdvanceAllocationRecord } from "@/src/db/types";
+import type { PaymentRecord, PaymentEventRecord, PaymentAllocationRecord, PurchaseInvoice, SalesInvoice, AdvanceRecord, AdvanceAllocationRecord, ExpenseRecord, LorryHireRecord } from "@/src/db/types";
 
 const sales = (overrides: Partial<SalesInvoice> = {}) => ({
   uid: "si-1", invoiceNumber: "SI-001", documentKind: "tax_invoice", status: "finalized",
@@ -334,5 +334,50 @@ describe("cloud invoice reconciliation", () => {
     const row = { uid: "aa-reversed-audit", advanceUid: "adv-old", advanceNumber: "ADV-OLD", partyType: "customer", partyUid: "cust-1", targetType: "sales_invoice", targetUid: "si-1", allocatedAmount: 50, status: "reversed" } as AdvanceAllocationRecord;
     const issues = reconcileCloudInvoices({ salesInvoices: [sales()], purchaseInvoices: [], payments: [], advances: [], advanceAllocations: [row] });
     expect(issues.some(x => x.id === "advance-allocation-reversal-audit:" + row.uid && x.severity === "warning")).toBe(true);
+  });
+
+  it("reconciles supplier expense payments and Lorry Hire-linked expense sources", () => {
+    const expense = { uid: "exp-1", expenseNumber: "EXP-001", amount: 1000, paidAmount: 250, balanceDue: 750, paymentStatus: "partial", vendorType: "supplier", vendorUid: "sup-1", sourceType: "lorry_hire", sourceUid: "lh-exp-1", linkedTransporterUid: "tr-1", status: "posted" } as ExpenseRecord;
+    const hire = { uid: "lh-exp-1", voucherNumber: "LHV-EXP-1", transporterUid: "tr-1", status: "confirmed" } as LorryHireRecord;
+    const supplierPayment = payment({ uid: "pay-exp", referenceNumber: "SPV-EXP", partyType: "supplier", partyUid: "sup-1", paymentType: "supplier_payment", amount: 250, allocations: [] });
+    const allocation = { uid: "pa-exp", paymentUid: supplierPayment.uid, paymentRefNumber: supplierPayment.referenceNumber, partyType: "supplier", partyUid: "sup-1", targetType: "expense", targetUid: expense.uid, targetNumber: expense.expenseNumber, allocatedAmount: 250, status: "active" } as PaymentAllocationRecord;
+    const issues = reconcileCloudInvoices({ salesInvoices: [], purchaseInvoices: [], payments: [supplierPayment], advanceAllocations: [], advances: [], paymentAllocations: [allocation], expenses: [expense], lorryHires: [hire] });
+    expect(issues.filter(x => x.id.startsWith("expense-") || x.id.startsWith("lorry-hire-expense-") || x.id.startsWith("payment-allocation-"))).toEqual([]);
+  });
+
+  it("flags supplier expense allocations with wrong payment party, missing source and cancelled targets", () => {
+    const expense = { uid: "exp-wrong", expenseNumber: "EXP-W", amount: 500, paidAmount: 0, balanceDue: 500, vendorType: "supplier", vendorUid: "sup-1", status: "posted" } as ExpenseRecord;
+    const wrongPayment = payment({ uid: "pay-wrong-exp", referenceNumber: "SPV-W", partyType: "supplier", partyUid: "sup-2", paymentType: "supplier_payment", amount: 200, allocations: [] });
+    const cancelled = { ...expense, uid: "exp-cancelled", expenseNumber: "EXP-C", status: "cancelled" } as ExpenseRecord;
+    const rows = [
+      { uid: "pa-wrong-party", paymentUid: wrongPayment.uid, paymentRefNumber: wrongPayment.referenceNumber, partyType: "supplier", partyUid: "sup-2", targetType: "expense", targetUid: expense.uid, targetNumber: expense.expenseNumber, allocatedAmount: 100, status: "active" },
+      { uid: "pa-missing-source", paymentUid: "missing-payment", paymentRefNumber: "SPV-M", partyType: "supplier", partyUid: "sup-1", targetType: "expense", targetUid: expense.uid, targetNumber: expense.expenseNumber, allocatedAmount: 50, status: "active" },
+      { uid: "pa-cancelled", paymentUid: wrongPayment.uid, paymentRefNumber: wrongPayment.referenceNumber, partyType: "supplier", partyUid: "sup-2", targetType: "expense", targetUid: cancelled.uid, targetNumber: cancelled.expenseNumber, allocatedAmount: 25, status: "active" },
+    ] as PaymentAllocationRecord[];
+    const issues = reconcileCloudInvoices({ salesInvoices: [], purchaseInvoices: [], payments: [wrongPayment], advanceAllocations: [], advances: [], paymentAllocations: rows, expenses: [expense, cancelled] });
+    expect(issues.some(x => x.id === "expense-allocation-party:pa-wrong-party")).toBe(true);
+    expect(issues.some(x => x.id === "expense-allocation-source:pa-missing-source")).toBe(true);
+    expect(issues.some(x => x.id === "expense-allocation-target:pa-cancelled")).toBe(true);
+  });
+
+  it("detects expense allocation overpayment, paid/balance drift and missing reversal audit", () => {
+    const expense = { uid: "exp-drift", expenseNumber: "EXP-D", amount: 100, paidAmount: 150, balanceDue: 10, vendorType: "supplier", vendorUid: "sup-1", status: "posted" } as ExpenseRecord;
+    const pay = payment({ uid: "pay-drift", referenceNumber: "SPV-D", partyType: "supplier", partyUid: "sup-1", paymentType: "supplier_payment", amount: 150, allocations: [] });
+    const rows = [
+      { uid: "pa-drift-1", paymentUid: pay.uid, paymentRefNumber: pay.referenceNumber, partyType: "supplier", partyUid: "sup-1", targetType: "expense", targetUid: expense.uid, targetNumber: expense.expenseNumber, allocatedAmount: 100, status: "active" },
+      { uid: "pa-drift-2", paymentUid: pay.uid, paymentRefNumber: pay.referenceNumber, partyType: "supplier", partyUid: "sup-1", targetType: "expense", targetUid: expense.uid, targetNumber: expense.expenseNumber, allocatedAmount: 50, status: "active" },
+      { uid: "pa-reversed-exp", paymentUid: pay.uid, paymentRefNumber: pay.referenceNumber, partyType: "supplier", partyUid: "sup-1", targetType: "expense", targetUid: expense.uid, targetNumber: expense.expenseNumber, allocatedAmount: 10, status: "reversed" },
+    ] as PaymentAllocationRecord[];
+    const issues = reconcileCloudInvoices({ salesInvoices: [], purchaseInvoices: [], payments: [pay], advanceAllocations: [], advances: [], paymentAllocations: rows, expenses: [expense] });
+    expect(issues.some(x => x.id === "expense-overallocated:" + expense.uid)).toBe(true);
+    expect(issues.some(x => x.id === "expense-balance-drift:" + expense.uid)).toBe(true);
+    expect(issues.some(x => x.id === "expense-allocation-reversal-audit:pa-reversed-exp")).toBe(true);
+  });
+
+  it("flags Lorry Hire-linked expenses whose source voucher or transporter does not match", () => {
+    const expense = { uid: "exp-lh-invalid", expenseNumber: "EXP-LH", amount: 300, paidAmount: 0, balanceDue: 300, sourceType: "lorry_hire", sourceUid: "lh-source", linkedTransporterUid: "tr-wrong", status: "posted" } as ExpenseRecord;
+    const hire = { uid: "lh-source", voucherNumber: "LHV-SOURCE", transporterUid: "tr-right", status: "confirmed" } as LorryHireRecord;
+    const issues = reconcileCloudInvoices({ salesInvoices: [], purchaseInvoices: [], payments: [], advanceAllocations: [], advances: [], expenses: [expense], lorryHires: [hire] });
+    expect(issues.some(x => x.id === "lorry-hire-expense-party:" + expense.uid)).toBe(true);
   });
 });
