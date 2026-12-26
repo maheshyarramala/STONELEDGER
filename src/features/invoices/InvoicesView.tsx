@@ -1,7 +1,5 @@
-import { useLiveQuery } from 'dexie-react-hooks';
+import React from 'react';
 import { AlertTriangle, FolderOpen } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
 import type { ModuleId } from '@/src/config/navigation';
 import type {
   AppSettings,
@@ -13,6 +11,7 @@ import type {
   Supplier,
 } from '@/src/db/types';
 import { Button } from '@/src/components/ui/button';
+import { listAllCloudRecords } from '@/src/lib/cloudData';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/src/components/ui/tabs';
 import { SalesDocumentPanel } from './SalesDocumentPanel';
 import { PurchaseInvoicesPanel } from './PurchaseInvoicesPanel';
@@ -24,21 +23,57 @@ interface InvoicesViewProps {
 }
 
 export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
-  const businessProfile = useLiveQuery(
-    async (): Promise<BusinessProfile | undefined> => getActiveBusinessProfile(db),
-    []
-  );
-  const customers = useLiveQuery(async (): Promise<Customer[]> => db.customers.toArray(), []);
-  const suppliers = useLiveQuery(async (): Promise<Supplier[]> => db.suppliers.toArray(), []);
-  const products = useLiveQuery(async (): Promise<Product[]> => db.products.toArray(), []);
-  const salesOrders = useLiveQuery(async (): Promise<SalesOrder[]> => db.salesOrders.toArray(), []);
-  const purchaseOrders = useLiveQuery(
-    async (): Promise<PurchaseOrder[]> => db.purchaseOrders.toArray(),
-    []
-  );
+  const [businessProfile, setBusinessProfile] = React.useState<BusinessProfile>();
+  const [customers, setCustomers] = React.useState<Customer[]>([]);
+  const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
+  const [products, setProducts] = React.useState<Product[]>([]);
+  const [salesOrders, setSalesOrders] = React.useState<SalesOrder[]>([]);
+  const [purchaseOrders, setPurchaseOrders] = React.useState<PurchaseOrder[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+
+  const refreshCloudMasters = React.useCallback(async () => {
+    setLoadError(null);
+    try {
+      const [profileRows, customerRows, supplierRows, productRows, salesOrderRows, purchaseOrderRows] = await Promise.all([
+        listAllCloudRecords<BusinessProfile>('businessProfiles'),
+        listAllCloudRecords<Customer>('customers'),
+        listAllCloudRecords<Supplier>('suppliers'),
+        listAllCloudRecords<Product>('products'),
+        listAllCloudRecords<SalesOrder>('salesOrders'),
+        listAllCloudRecords<PurchaseOrder>('purchaseOrders'),
+      ]);
+      const profiles = profileRows.map((row) => row.record);
+      setBusinessProfile(
+        profiles.filter((profile) => profile.isActive).sort((a, b) => (b.version ?? 1) - (a.version ?? 1))[0]
+        ?? profiles.sort((a, b) => (b.version ?? 1) - (a.version ?? 1))[0]
+      );
+      setCustomers(customerRows.map((row) => row.record));
+      setSuppliers(supplierRows.map((row) => row.record));
+      setProducts(productRows.map((row) => row.record));
+      setSalesOrders(salesOrderRows.map((row) => row.record));
+      setPurchaseOrders(purchaseOrderRows.map((row) => row.record));
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to load invoice master data from the central database.');
+      throw error;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void refreshCloudMasters().catch(() => undefined);
+  }, [refreshCloudMasters]);
 
   return (
     <div className="space-y-5">
+      {loadError && (
+        <div className="flex flex-col gap-3 rounded-md border border-destructive/40 p-4 text-sm sm:flex-row sm:items-center sm:justify-between">
+          <span className="text-destructive">{loadError}</span>
+          <Button type="button" variant="outline" size="sm" onClick={() => void refreshCloudMasters().catch(() => undefined)}>Retry cloud connection</Button>
+        </div>
+      )}
+      {loading && <p className="text-sm text-muted-foreground">Loading invoice masters from the central database…</p>}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="space-y-1">
           <p className="text-xs font-medium text-muted-foreground">
@@ -79,7 +114,7 @@ export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
         </div>
       )}
 
-      <Tabs defaultValue="tax" className="space-y-4">
+      <Tabs defaultValue="tax" className="space-y-4" >
         <TabsList>
           <TabsTrigger value="tax">Tax Invoices</TabsTrigger>
           <TabsTrigger value="proforma">Proforma Invoices</TabsTrigger>
