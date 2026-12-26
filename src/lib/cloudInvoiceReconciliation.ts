@@ -154,7 +154,7 @@ export function reconcileCloudInvoices(input: {
     if (advance.status !== expectedStatus) issues.push({ id: "advance-status-drift:" + advance.uid, severity: "warning", documentType: "payment", documentUid: advance.uid, documentNumber: advance.advanceNumber, amount: money(expectedAvailable), message: "Advance status does not match its active allocation balance." });
   }
 
-  if (input.paymentAllocations || input.expenses || input.lorryHires) {
+  if (input.paymentAllocations) {
     const paymentByUid = new Map(input.payments.map((payment) => [payment.uid, payment]));
     const allocationTotals = new Map<string, number>();
     for (const allocation of input.paymentAllocations ?? []) {
