@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { reconcileCloudInvoices, reconcileCloudTransporterSettlements } from "../cloudInvoiceReconciliation";
+import { validateExpenseEditAgainstAllocations, validateExpenseCanBeCancelled } from "../cloudExpenses";
+import type { SaveCloudExpenseInput } from "../cloudExpenses";
 import type { PaymentRecord, PaymentEventRecord, PaymentAllocationRecord, PurchaseInvoice, SalesInvoice, AdvanceRecord, AdvanceAllocationRecord, ExpenseRecord, LorryHireRecord } from "@/src/db/types";
 
 const sales = (overrides: Partial<SalesInvoice> = {}) => ({
@@ -379,5 +381,22 @@ describe("cloud invoice reconciliation", () => {
     const hire = { uid: "lh-source", voucherNumber: "LHV-SOURCE", transporterUid: "tr-right", status: "confirmed" } as LorryHireRecord;
     const issues = reconcileCloudInvoices({ salesInvoices: [], purchaseInvoices: [], payments: [], advanceAllocations: [], advances: [], expenses: [expense], lorryHires: [hire] });
     expect(issues.some(x => x.id === "lorry-hire-expense-party:" + expense.uid)).toBe(true);
+  });
+
+  it("prevents editing an expense total or paid amount while supplier allocations are active", () => {
+    const current = { uid: "exp-protected", expenseNumber: "EXP-P", amount: 500, paidAmount: 200, vendorUid: "sup-1", vendorType: "supplier", status: "posted" } as ExpenseRecord;
+    const input = { expenseDate: "2026-12-26", category: "loading", categoryLabel: "Loading", description: "Updated description", amountBeforeGst: 500, gstTreatment: "none", paidAmount: 200, paymentMode: "bank", paidTo: "Supplier" } as SaveCloudExpenseInput;
+    const allocation = { uid: "pa-protected", paymentUid: "pay-1", paymentRefNumber: "SPV-1", partyType: "supplier", partyUid: "sup-1", targetType: "expense", targetUid: current.uid, targetNumber: current.expenseNumber, allocatedAmount: 200, status: "active" } as PaymentAllocationRecord;
+    expect(() => validateExpenseEditAgainstAllocations(current, { ...input, amountBeforeGst: 600 }, [allocation])).toThrow(/active supplier payment allocations/i);
+    expect(() => validateExpenseEditAgainstAllocations(current, { ...input, paidAmount: 150 }, [allocation])).toThrow(/paid amount is controlled/i);
+    expect(() => validateExpenseEditAgainstAllocations(current, input, [allocation])).not.toThrow();
+  });
+
+  it("blocks cancellation while an expense has active payment allocations but allows reversal-first cancellation", () => {
+    const active = { uid: "pa-active", paymentUid: "pay-1", paymentRefNumber: "SPV-1", partyType: "supplier", partyUid: "sup-1", targetType: "expense", targetUid: "exp-1", targetNumber: "EXP-1", allocatedAmount: 100, status: "active" } as PaymentAllocationRecord;
+    const reversed = { ...active, uid: "pa-reversed", status: "reversed", reversedAt: "2026-12-26T10:00:00.000Z", reversalReason: "Payment corrected" } as PaymentAllocationRecord;
+    expect(() => validateExpenseCanBeCancelled([active])).toThrow(/reverse or reallocate/i);
+    expect(() => validateExpenseCanBeCancelled([reversed])).not.toThrow();
+    expect(() => validateExpenseCanBeCancelled([])).not.toThrow();
   });
 });
