@@ -15,6 +15,7 @@ import { listAllCloudRecords } from '@/src/lib/cloudData';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/src/components/ui/tabs';
 import { PurchaseInvoicesPanel } from './PurchaseInvoicesPanel';
 import { SalesDocumentPanel } from './SalesDocumentPanel';
+import { AdjustmentNotesPanel } from './AdjustmentNotesPanel';
 
 interface InvoicesViewProps {
   settings: AppSettings;
@@ -140,10 +141,7 @@ export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
         </TabsContent>
 
         <TabsContent value="notes">
-          <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
-            <strong>Credit / Debit Notes are temporarily unavailable during cloud migration.</strong>
-            <p className="mt-1">Original-invoice adjustment limits, immutable snapshots, sequence allocation and linked document history must be cloud-backed before this workflow is enabled.</p>
-          </div>
+          <AdjustmentNotesPanel settings={settings} businessProfile={businessProfile} products={products} />
         </TabsContent>
       </Tabs>
     </div>
