@@ -48,7 +48,7 @@ export async function loadCloudAdjustmentNotes(originalInvoiceUid?:string):Promi
 }
 export async function getCloudOriginalInvoiceAdjustedTotals(originalUid:string,excludeNoteUid?:string):Promise<{creditTotal:number;debitTotal:number;notes:SalesInvoice[]}>{
  const rows=await loadCloudAdjustmentNotes(originalUid);
- const notes=rows.map(x=>x.record).filter(x=>x.status!=="cancelled"&&x.uid!==excludeNoteUid);
+ const notes=rows.map(x=>x.record).filter(x=>x.status!=="draft"&&x.status!=="cancelled"&&x.uid!==excludeNoteUid);
  return {creditTotal:roundCurrency(notes.filter(x=>x.documentKind==="credit_note").reduce((s,x)=>s+x.totalAmount,0)),debitTotal:roundCurrency(notes.filter(x=>x.documentKind==="debit_note").reduce((s,x)=>s+x.totalAmount,0)),notes};
 }
 export async function saveCloudAdjustmentNoteDraft(input:SaveCloudAdjustmentNoteInput,current?:CloudAdjustmentNote):Promise<SalesInvoice>{
@@ -65,7 +65,7 @@ export async function saveCloudAdjustmentNoteDraft(input:SaveCloudAdjustmentNote
  if(!biz)throw new Error("Original invoice has no business snapshot. Cannot create a compliant adjustment note.");
  const gst=calculateGstDocument({supplierStateCode:biz.address.stateCode,placeOfSupplyStateCode:original.placeOfSupplyStateCode,lines:input.lines,roundOffEnabled:input.roundOffEnabled!==false,requireGstRateForAllLines:true});
  if(gst.totalAmount<=0)throw new Error("Adjustment note total must be greater than zero.");
- const rows=await loadCloudAdjustmentNotes(original.uid),adjusted=rows.map(x=>x.record).filter(x=>x.status!=="cancelled"&&x.uid!==current?.record.uid);
+ const rows=await loadCloudAdjustmentNotes(original.uid),adjusted=rows.map(x=>x.record).filter(x=>x.status!=="draft"&&x.status!=="cancelled"&&x.uid!==current?.record.uid);
  const creditTotal=roundCurrency(adjusted.filter(x=>x.documentKind==="credit_note").reduce((s,x)=>s+x.totalAmount,0));
  if(input.documentKind==="credit_note"&&roundCurrency(creditTotal+gst.totalAmount)-original.totalAmount>1)throw new Error("Credit note exceeds original invoice value. Original: Rs."+original.totalAmount.toFixed(2)+", existing credits: Rs."+creditTotal.toFixed(2)+", this note: Rs."+gst.totalAmount.toFixed(2)+".");
  const fy=getFinancialYear(input.invoiceDate),now=new Date().toISOString();
