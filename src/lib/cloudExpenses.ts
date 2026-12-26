@@ -42,7 +42,7 @@ async function allocateExpenseNumber(fy: string, rows: CloudRecord<DocumentSeque
 export async function loadCloudExpenseWorkspace(): Promise<CloudExpenseWorkspace> {
   const [expenses, categories, trips, lorryHires, purchaseOrders, salesOrders, transporters, businessProfiles] = await Promise.all([
     listAllCloudRecords<ExpenseRecord>("expenses"), listAllCloudRecords<ExpenseCategoryRecord>("expenseCategories"),
-    listAllCloudRecords<any>("trips"), listAllCloudRecords<any>("purchaseOrders"),
+    listAllCloudRecords<any>("trips"), listAllCloudRecords<any>("lorryHires"), listAllCloudRecords<any>("purchaseOrders"),
     listAllCloudRecords<any>("salesOrders"), listAllCloudRecords<any>("transporters"),
     listAllCloudRecords<BusinessProfile>("businessProfiles"),
   ]);
