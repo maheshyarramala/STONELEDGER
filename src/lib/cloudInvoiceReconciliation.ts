@@ -212,7 +212,7 @@ export function reconcileCloudInvoices(input: {
       issues.push({ id: "outstanding-drift:" + invoice.uid, severity: "warning", documentType: invoice.type, documentUid: invoice.uid, documentNumber: invoice.number, amount: money(Math.abs(invoice.balance - expectedOutstanding)), message: "Stored invoice outstanding balance does not match the adjusted total less receipts and advances." });
     }
   }
-  return issues.sort((a, b) => (a.severity === b.severity ? a.documentNumber.localeCompare(b.documentNumber) : a.severity === "error" ? -1 : 1));
+  return issues.sort((a, b) => (a.severity === b.severity ? (a.documentNumber ?? "").localeCompare(b.documentNumber ?? "") : a.severity === "error" ? -1 : 1));
 }
 
 export type TransporterSettlementIssue = { id: string; severity: "error" | "warning"; documentType: "lorry_hire" | "advance" | "payment"; documentUid: string; documentNumber: string; message: string; amount?: number; };
@@ -349,5 +349,5 @@ export function reconcileCloudTransporterSettlements(input: { lorryHires: LorryH
   if(allocated>money(adv.originalAmount)+.01)issues.push({id:"transporter-advance-overallocated:"+adv.uid,severity:"error",documentType:"advance",documentUid:adv.uid,documentNumber:adv.advanceNumber,amount:money(allocated-adv.originalAmount),message:"Active adjustments exceed the transporter advance original amount."});
   if(drift>.01)issues.push({id:"transporter-advance-balance-drift:"+adv.uid,severity:"warning",documentType:"advance",documentUid:adv.uid,documentNumber:adv.advanceNumber,amount:money(drift),message:"Transporter advance adjusted or available balance does not match its active allocation rows."});
  }
- return issues.sort((a,b)=>a.severity===b.severity?a.documentNumber.localeCompare(b.documentNumber):a.severity==="error"?-1:1);
+ return issues.sort((a,b)=>a.severity===b.severity?(a.documentNumber ?? "").localeCompare(b.documentNumber ?? ""):a.severity==="error"?-1:1);
 }
