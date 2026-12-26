@@ -593,6 +593,7 @@ export type DocumentRelationType =
   | 'order_to_challan'
   | 'dispatch_to_challan'
   | 'trip_to_dispatch'
+  | 'trip_to_challan'
   | 'trip_to_lorry_hire'
   | 'trip_to_weighment'
   | 'invoice_to_ewb'
