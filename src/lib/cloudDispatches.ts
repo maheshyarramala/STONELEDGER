@@ -157,7 +157,7 @@ export async function issueCloudDeliveryChallan(input: SaveCloudDeliveryChallanI
   };
   const ops: CloudBatchOperation[] = [...seq.operations, { action: "create", table: "deliveryChallans", uid: record.uid, record: { ...record }, expectedRevision: 0 }];
   if (so) ops.push({ action: "create", table: "documentRelations", uid: uid("rel"), record: { ...relation("sales_order",so.uid,so.orderNumber,"delivery_challan",record.uid,record.challanNumber,"order_to_challan",now) }, expectedRevision: 0 });
-  if (trip) ops.push({ action: "create", table: "documentRelations", uid: uid("rel"), record: { ...relation("trip",trip.record.uid,trip.record.tripNumber,"delivery_challan",record.uid,record.challanNumber,"order_to_challan",now) }, expectedRevision: 0 });
+  if (trip) ops.push({ action: "create", table: "documentRelations", uid: uid("rel"), record: { ...relation("trip",trip.record.uid,trip.record.tripNumber,"delivery_challan",record.uid,record.challanNumber,"trip_to_challan",now) }, expectedRevision: 0 });
   if (dispatch) {
     const updated = { ...dispatch.record, deliveryChallanUid: record.uid, deliveryChallanNumber: record.challanNumber, updatedAt: now };
     ops.push({ action: "update", table: "dispatches", uid: updated.uid, record: { ...updated }, expectedRevision: dispatch.revision });
