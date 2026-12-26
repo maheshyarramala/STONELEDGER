@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reconcileCloudInvoices } from "../cloudInvoiceReconciliation";
+import { reconcileCloudInvoices, reconcileCloudTransporterSettlements } from "../cloudInvoiceReconciliation";
 import type { PaymentRecord, PurchaseInvoice, SalesInvoice, AdvanceRecord, AdvanceAllocationRecord } from "@/src/db/types";
 
 const sales = (overrides: Partial<SalesInvoice> = {}) => ({
@@ -127,6 +127,27 @@ describe("cloud invoice reconciliation", () => {
       advanceAllocations: [], advances: [],
     });
     expect(issues.some((issue) => issue.id === "outstanding-drift:si-1" && issue.amount === 50)).toBe(true);
+  });
+
+
+  it("reconciles Lorry Hire balances against active payout and advance allocation rows", () => {
+    const hire = { uid:"lh-1", voucherNumber:"LHV-001", status:"confirmed", transporterUid:"tr-1", grandTotalPayable:1000, advancePaid:200, balancePayable:300 } as any;
+    const payout = { uid:"pay-t", referenceNumber:"TPV-001", status:"posted", partyType:"transporter", paymentType:"transporter_payment", partyUid:"tr-1" } as PaymentRecord;
+    const advance = { uid:"adv-t", advanceNumber:"ADV-T", status:"partially_adjusted", partyType:"transporter", direction:"paid", partyUid:"tr-1", originalAmount:500, adjustedAmount:200, availableBalance:300 } as AdvanceRecord;
+    const issues = reconcileCloudTransporterSettlements({ lorryHires:[hire], payments:[payout], paymentAllocations:[{uid:"pa-1",paymentUid:"pay-t",paymentRefNumber:"TPV-001",targetType:"lorry_hire",targetUid:"lh-1",partyType:"transporter",partyUid:"tr-1",allocatedAmount:500,status:"active"} as any], advances:[advance], advanceAllocations:[{uid:"aa-t",advanceUid:"adv-t",advanceNumber:"ADV-T",targetType:"lorry_hire",targetUid:"lh-1",partyType:"transporter",partyUid:"tr-1",allocatedAmount:200,status:"active"} as any] });
+    expect(issues).toEqual([]);
+  });
+  it("flags transporter payout party mismatches and voucher settlement drift", () => {
+    const hire = {uid:"lh-2",voucherNumber:"LHV-002",status:"confirmed",transporterUid:"tr-1",grandTotalPayable:1000,advancePaid:0,balancePayable:500} as any;
+    const payout = {uid:"pay-wrong",referenceNumber:"TPV-002",status:"posted",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-2"} as PaymentRecord;
+    const issues = reconcileCloudTransporterSettlements({lorryHires:[hire],payments:[payout],paymentAllocations:[{uid:"pa-wrong",paymentUid:"pay-wrong",paymentRefNumber:"TPV-002",targetType:"lorry_hire",targetUid:"lh-2",partyType:"transporter",partyUid:"tr-2",allocatedAmount:700,status:"active"} as any],advances:[],advanceAllocations:[]});
+    expect(issues.some(x=>x.id==="transporter-payout-party:pa-wrong")).toBe(true);
+    expect(issues.some(x=>x.id==="transporter-balance-drift:lh-2")).toBe(true);
+  });
+  it("checks transporter advance adjusted and available balances against active allocations", () => {
+    const advance = {uid:"adv-drift",advanceNumber:"ADV-D",status:"partially_adjusted",partyType:"transporter",direction:"paid",partyUid:"tr-1",originalAmount:500,adjustedAmount:300,availableBalance:200} as AdvanceRecord;
+    const issues = reconcileCloudTransporterSettlements({lorryHires:[],payments:[],paymentAllocations:[],advances:[advance],advanceAllocations:[]});
+    expect(issues.some(x=>x.id==="transporter-advance-balance-drift:adv-drift")).toBe(true);
   });
 
   it("includes active advances and ignores reversed payments, advances and cancelled invoices", () => {
