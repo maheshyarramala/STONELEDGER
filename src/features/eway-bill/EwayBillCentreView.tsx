@@ -120,6 +120,8 @@ export function EwayBillCentreView() {
   const ewbs = React.useMemo(() => cloudRows.map(row => row.record), [cloudRows]);
 
   const openEditor = (rec: EwayBillRecord) => {
+    setActiveRow(cloudRows.find(row => row.uid === rec.uid) ?? null);
+    setEvents(cloudRows.length ? events.filter(evt => evt.ewayBillUid === rec.uid) : []);
     setActiveEwb(rec);
     setEditorTab('part-a');
     setEditPartA({ ...rec });
@@ -161,12 +163,12 @@ export function EwayBillCentreView() {
       let created: EwayBillRecord;
       if (createSource === 'invoice') {
         if (!pickedInvoiceUid) throw new Error('Select a finalized Tax Invoice.');
-        created = await createEwbFromSalesInvoice(pickedInvoiceUid, db, { transDistanceKm: dist });
+        created = await createCloudEwbFromSalesInvoice(pickedInvoiceUid, dist);
       } else if (createSource === 'challan') {
         if (!pickedChallanUid) throw new Error('Select a Delivery Challan.');
-        created = await createEwbFromDeliveryChallan(pickedChallanUid, db, { transDistanceKm: dist });
+        created = await createCloudEwbFromDeliveryChallan(pickedChallanUid, dist);
       } else {
-        created = await createManualEwbDraft({ transDistanceKm: dist });
+        created = await createCloudManualEwbDraft(dist);
       }
       toast.success(
         `Created ${created.localRefNumber}${
@@ -175,6 +177,7 @@ export function EwayBillCentreView() {
       );
       setCreateOpen(false);
       setCreateDistanceKm(0);
+      await refreshCloud();
       openEditor(created);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create E-Way Bill draft.');
@@ -184,8 +187,9 @@ export function EwayBillCentreView() {
   const handleSavePartA = async () => {
     if (!activeEwb) return;
     try {
-      const { record, report } = await saveEwbPartA(activeEwb.id!, editPartA);
-      setActiveEwb(record);
+      if (!activeRow) throw new Error('Cloud revision unavailable. Refresh and retry.');
+      const { record, report } = await saveCloudEwbPartA(activeRow, editPartA);
+      await refreshCloud(); setActiveEwb(record);
       toast.success(
         report.isValidLocally
           ? 'Part A saved. Local checks passed.'
@@ -203,8 +207,9 @@ export function EwayBillCentreView() {
       return;
     }
     try {
-      const { record, report } = await saveEwbPartB(activeEwb.id!, editPartB);
-      setActiveEwb(record);
+      if (!activeRow) throw new Error('Cloud revision unavailable. Refresh and retry.');
+      const { record, report } = await saveCloudEwbPartB(activeRow, editPartB);
+      await refreshCloud(); setActiveEwb(record);
       toast.success(
         report.partBComplete ? 'Part B saved & complete.' : 'Part B saved (incomplete).'
       );
@@ -216,9 +221,9 @@ export function EwayBillCentreView() {
   const handleRunValidation = async () => {
     if (!activeEwb) return;
     try {
-      const report = await runAndPersistEwbValidation(activeEwb.id!);
-      const refreshed = await db.ewayBills.get(activeEwb.id!);
-      if (refreshed) setActiveEwb(refreshed);
+      if (!activeRow) throw new Error('Cloud revision unavailable. Refresh and retry.');
+      const { report, record } = await validateCloudEwb(activeRow);
+      await refreshCloud(); setActiveEwb(record);
       if (report.isValidLocally) {
         toast.success(`Local validation passed (${report.businessWarnings.length} warning(s)).`);
       } else {
@@ -229,14 +234,15 @@ export function EwayBillCentreView() {
     }
   };
 
-  const handleExport = async (ids: number[]) => {
+  const handleExport = async (ids: string[]) => {
     try {
-      const biz = await getActiveBusinessProfile(db);
-      const { exportRecord, json, payloadErrors } = await exportEwayBillsToJson(ids, biz?.gstin);
+      const rows = ids.map(id => cloudRows.find(row => row.uid === id)).filter((row): row is CloudEwayBill => Boolean(row));
+      const { exportRecord, json, payloadErrors } = await exportCloudEwayBills(rows, activeProfile?.gstin);
       setExportJsonText(json);
       setExportFileName(exportRecord.fileName);
       setExportErrors(payloadErrors);
       setExportModalOpen(true);
+      await refreshCloud();
       toast.success(
         `Exported ${ids.length} record(s). Status remains NOT YET GOVERNMENT-GENERATED until portal response is imported.`
       );
@@ -265,16 +271,17 @@ export function EwayBillCentreView() {
 
   const handleProcessImport = async () => {
     try {
-      const res = await importPortalResponseJson({
+      const res = await importCloudEwbPortalResponse({
         rawJson: importJsonText,
         sourceFileName: importFileName || 'pasted_response.json',
-        manualTargetEwbId: manualMatchId ? Number(manualMatchId) : undefined,
+        manualTargetUid: manualMatchId || undefined,
       });
       if (res.error) {
         toast.error(res.error);
         return;
       }
       toast.success(`Imported response: ${res.matchedCount} matched, ${res.unmatchedCount} unmatched.`);
+      await refreshCloud();
       setImportModalOpen(false);
       setImportJsonText('');
       setImportFileName('');
@@ -285,8 +292,7 @@ export function EwayBillCentreView() {
 
   const downloadPdf = async (rec: EwayBillRecord) => {
     try {
-      const biz = await getActiveBusinessProfile(db);
-      const bytes = await generateEwayBillSummaryPdf(rec, biz);
+      const bytes = await generateEwayBillSummaryPdf(rec, activeProfile);
       const safeName = `${rec.localRefNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
       const copy = new Uint8Array(bytes.byteLength);
       copy.set(bytes);
@@ -318,14 +324,16 @@ export function EwayBillCentreView() {
 
   const handleDelete = async (rec: EwayBillRecord) => {
     try {
-      await deleteEwayBill(rec.id!);
-      toast.success('Deleted local draft.');
+      const row = cloudRows.find(item => item.uid === rec.uid);
+      if (!row) throw new Error('Cloud revision unavailable. Refresh and retry.');
+      await deleteCloudEwb(row); await refreshCloud();
+      toast.success('Deleted cloud draft.');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Cannot delete record.');
     }
   };
 
-  const toggleSelect = (id: number) => {
+  const toggleSelect = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
@@ -477,7 +485,7 @@ export function EwayBillCentreView() {
                       <input
                         type="checkbox"
                         aria-label={`Select ${rec.localRefNumber}`}
-                        checked={selectedIds.includes(rec.id!)}
+                        checked={selectedIds.includes(rec.uid)}
                         onChange={() => toggleSelect(rec.id!)}
                       />
                     </TableCell>
@@ -1045,7 +1053,7 @@ export function EwayBillCentreView() {
               <SelectNative value={manualMatchId} onChange={(e) => setManualMatchId(e.target.value)}>
                 <option value="">Auto-match by localRef / docNo / ewbNo</option>
                 {ewbs.map((e) => (
-                  <option key={e.uid} value={String(e.id)}>
+                  <option key={e.uid} value={e.uid}>
                     {e.localRefNumber} — {e.docNumber}
                   </option>
                 ))}
