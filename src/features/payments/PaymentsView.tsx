@@ -1,5 +1,4 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import {
   ArrowRightLeft,
@@ -9,18 +8,7 @@ import {
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
-import {
-  applyAdvanceToTarget,
-  recordPayment,
-  reallocatePayment,
-  reverseAdvanceAllocation,
-  reverseOpeningBalance,
-  reversePayment,
-  saveOpeningBalance,
-  type RecordPaymentAllocationInput,
-} from '@/src/db/finance';
+import { loadCloudPaymentWorkspace, recordCloudPayment, type CloudPaymentAllocationInput } from '@/src/lib/cloudFinance';
 import {
   buildTransporterPayableSummaries,
   isFinalizedPurchaseInvoice,
@@ -141,52 +129,16 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
   const [previewFile, setPreviewFile] = React.useState('');
   const [previewBytes, setPreviewBytes] = React.useState<Uint8Array | null>(null);
 
-  const data = useLiveQuery(async () => {
-    const [
-      biz,
-      payments,
-      receipts,
-      advances,
-      advanceAllocations,
-      openingBalances,
-      customers,
-      suppliers,
-      transporters,
-      salesInvoices,
-      purchaseInvoices,
-      lorryHires,
-      expenses,
-    ] = await Promise.all([
-      getActiveBusinessProfile(db),
-      db.payments.orderBy('paymentDate').reverse().toArray(),
-      db.receipts.orderBy('receiptDate').reverse().toArray(),
-      db.advances.orderBy('advanceDate').reverse().toArray(),
-      db.advanceAllocations.orderBy('allocationDate').reverse().toArray(),
-      db.openingBalances.orderBy('effectiveDate').reverse().toArray(),
-      db.customers.toArray(),
-      db.suppliers.toArray(),
-      db.transporters.toArray(),
-      db.salesInvoices.toArray(),
-      db.purchaseInvoices.toArray(),
-      db.lorryHires.toArray(),
-      db.expenses.toArray(),
-    ]);
-    return {
-      biz: biz as BusinessProfile | undefined,
-      payments,
-      receipts,
-      advances,
-      advanceAllocations,
-      openingBalances,
-      customers,
-      suppliers,
-      transporters,
-      salesInvoices,
-      purchaseInvoices,
-      lorryHires,
-      expenses,
-    };
+  const [data, setData] = React.useState<Awaited<ReturnType<typeof loadCloudPaymentWorkspace>> | null>(null);
+  const [cloudLoading, setCloudLoading] = React.useState(true);
+  const [cloudError, setCloudError] = React.useState<string | null>(null);
+  const refreshCloudData = React.useCallback(async () => {
+    setCloudError(null);
+    try { setData(await loadCloudPaymentWorkspace()); }
+    catch (error) { setCloudError(error instanceof Error ? error.message : 'Unable to load payment records from the central database.'); throw error; }
+    finally { setCloudLoading(false); }
   }, []);
+  React.useEffect(() => { void refreshCloudData().catch(() => undefined); }, [refreshCloudData]);
 
   const derivedPartyType: PaymentPartyType = React.useMemo(() => {
     if (
@@ -337,7 +289,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
       return;
     }
 
-    const allocations: RecordPaymentAllocationInput[] = [];
+    const allocations: CloudPaymentAllocationInput[] = [];
     for (const doc of eligibleDocs) {
       const val = parseFloat(allocInputs[doc.uid] ?? '');
       if (Number.isFinite(val) && val > 0) {
@@ -355,7 +307,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
 
     setSubmitting(true);
     try {
-      const res = await recordPayment({
+      const res = await recordCloudPayment({
         paymentDate,
         paymentType,
         partyType: derivedPartyType,
@@ -371,6 +323,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
         allocations,
         keepUnallocatedAsAdvance: true,
       });
+      await refreshCloudData();
       toast.success(
         res.receipt
           ? `Receipt ${res.receipt.receiptNumber} issued${res.advance ? ` (+ Advance ${res.advance.advanceNumber})` : ''}.`
@@ -392,7 +345,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     }
     const targets = getEligibleTargets(reallocTarget.partyType, reallocTarget.partyUid);
     // Include currently allocated docs so user can modify or clear them
-    const allocList: RecordPaymentAllocationInput[] = Object.entries(reallocInputs)
+    const allocList: CloudPaymentAllocationInput[] = Object.entries(reallocInputs)
       .map(([uid, val]) => {
         const parsed = parseFloat(val);
         if (!Number.isFinite(parsed) || parsed <= 0) return null;
@@ -404,16 +357,11 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
           allocatedAmount: parsed,
         };
       })
-      .filter((x): x is RecordPaymentAllocationInput => x !== null);
+      .filter((x): x is CloudPaymentAllocationInput => x !== null);
 
-    try {
-      await reallocatePayment(reallocTarget.id, allocList, reallocReason);
-      toast.success(`Payment ${reallocTarget.referenceNumber} reallocated.`);
-      setReallocTarget(null);
-      setReallocReason('');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Reallocation failed.');
-    }
+    void allocList;
+    toast.error('Payment reallocation is being migrated to the central database. No local changes were made.');
+    setReallocTarget(null);
   };
 
   const handleConfirmReverse = async () => {
@@ -422,22 +370,8 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
       toast.error('Enter a reason (minimum 5 characters).');
       return;
     }
-    try {
-      if (reverseState.kind === 'payment') {
-        await reversePayment(reverseState.id, reverseReason);
-        toast.success(`Reversed ${reverseState.label} with audit trail.`);
-      } else if (reverseState.kind === 'advance_alloc') {
-        await reverseAdvanceAllocation(reverseState.id, reverseReason);
-        toast.success(`Reversed advance adjustment ${reverseState.label}.`);
-      } else {
-        await reverseOpeningBalance(reverseState.id, reverseReason);
-        toast.success(`Reversed opening balance ${reverseState.label}.`);
-      }
-      setReverseState(null);
-      setReverseReason('');
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Reversal failed.');
-    }
+    toast.error('Reversal is not enabled until the complete cloud reversal workflow is verified. No local changes were made.');
+    setReverseState(null);
   };
 
   const handleAdjustAdvance = async () => {
@@ -453,19 +387,9 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
       toast.error('Enter a valid adjustment amount.');
       return;
     }
-    try {
-      await applyAdvanceToTarget({
-        advanceUid: advAdjustTarget.uid,
-        targetType: chosen.targetType,
-        targetUid: chosen.uid,
-        allocatedAmount: amt,
-        allocationDate: advDate,
-      });
-      toast.success(`Adjusted ${formatINR(amt)} from ${advAdjustTarget.advanceNumber}.`);
-      setAdvAdjustTarget(null);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Adjustment failed.');
-    }
+    void amt;
+    toast.error('Advance allocation is being migrated to the central database. No local changes were made.');
+    setAdvAdjustTarget(null);
   };
 
   const handleSaveOB = async (e: React.FormEvent) => {
@@ -479,22 +403,9 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
             : obAccountType === 'transporter'
               ? data?.transporters.find((t) => t.uid === obPartyUid)?.name || obLabel
               : obLabel;
-      await saveOpeningBalance({
-        financialYear: obFY,
-        accountType: obAccountType,
-        partyUid: ['customer', 'supplier', 'transporter'].includes(obAccountType) ? obPartyUid : undefined,
-        accountLabel: label,
-        effectiveDate: obDate,
-        amount: parseFloat(obAmount),
-        balanceType: obSide,
-        sourceDescription: obSource,
-        confirmedByUser: obConfirmed,
-      });
-      toast.success('Confirmed opening balance saved.');
+      void label;
+      toast.error('Opening balance creation is being migrated to the central database. No local changes were made.');
       setObOpen(false);
-      setObAmount('');
-      setObSource('');
-      setObConfirmed(false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save opening balance.');
     }
@@ -576,6 +487,8 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
 
   return (
     <div className="space-y-5">
+      {cloudError && <div className="rounded-md border border-destructive/40 p-4 text-sm text-destructive"><p>{cloudError}</p><Button type="button" size="sm" variant="outline" className="mt-2" onClick={() => void refreshCloudData().catch(() => undefined)}>Retry cloud connection</Button></div>}
+      {cloudLoading && <p className="text-sm text-muted-foreground">Loading payments and receipts from the central database…</p>}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div className="space-y-1">
           <p className="text-xs font-medium text-muted-foreground">Finance &amp; Books · FY {settings.activeFinancialYear}</p>
@@ -966,7 +879,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
                               size="sm"
                               onClick={() => {
                                 setReverseReason('');
-                                setReverseState({ kind: 'advance_alloc', id: aa.id!, label: `${aa.advanceNumber} -> ${aa.targetNumber}` });
+                                setReverseState({ kind: 'advance_alloc', id: aa.id ?? 0, label: `${aa.advanceNumber} -> ${aa.targetNumber}` });
                               }}
                             >
                               <RotateCcw className="h-3.5 w-3.5" />
@@ -1033,7 +946,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
                               size="sm"
                               onClick={() => {
                                 setReverseReason('');
-                                setReverseState({ kind: 'opening_balance', id: ob.id!, label: `${ob.accountLabel} (FY ${ob.financialYear})` });
+                                setReverseState({ kind: 'opening_balance', id: ob.id ?? 0, label: `${ob.accountLabel} (FY ${ob.financialYear})` });
                               }}
                             >
                               Reverse
