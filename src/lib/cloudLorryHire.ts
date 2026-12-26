@@ -83,3 +83,30 @@ export async function saveCloudLorryHire(input:SaveCloudLorryHireInput):Promise<
  await applyCloudBatch(ops);
  return record;
 }
+
+export async function cancelCloudLorryHire(current:CloudLorryHire,reason:string):Promise<LorryHireRecord>{
+ const note=reason.trim();if(note.length<5)throw new Error("Enter a cancellation reason of at least 5 characters.");
+ const [payments,advances,trips,relations]=await Promise.all([
+  listAllCloudRecords<{targetType:string;targetUid:string;status:string}>("paymentAllocations"),
+  listAllCloudRecords<{targetType:string;targetUid:string;status:string}>("advanceAllocations"),
+  listAllCloudRecords<Trip>("trips"),
+  listAllCloudRecords<DocumentRelation>("documentRelations")
+ ]);
+ const activePayment=payments.some(x=>x.record.targetType==="lorry_hire"&&x.record.targetUid===current.uid&&x.record.status==="active");
+ const activeAdvance=advances.some(x=>x.record.targetType==="lorry_hire"&&x.record.targetUid===current.uid&&x.record.status==="active");
+ if(activePayment||activeAdvance)throw new Error("This voucher has payment or advance allocations. Reverse those allocations first; cancellation is blocked to protect transporter balances.");
+ if(current.record.status==="cancelled")throw new Error("This Lorry Hire voucher is already cancelled.");
+ const now=new Date().toISOString(),updated:LorryHireRecord={...current.record,status:"cancelled",cancellationReason:note,updatedAt:now,balancePayable:0,paymentStatus:"paid"};
+ const ops:CloudBatchOperation[]=[{action:"update",table:"lorryHires",uid:current.uid,record:updated as LorryHireRecord & Record<string,unknown>,expectedRevision:current.revision},
+  {action:"create",table:"auditLogs",uid:uid("audit"),record:{...audit(current.uid,"cancel","Cancelled Lorry Hire Voucher "+current.record.voucherNumber+": "+note)},expectedRevision:0}];
+ const tripRow=trips.find(x=>x.record.lorryHireUid===current.uid);
+ if(tripRow){
+  const linked=relations.filter(x=>x.record.targetType==="lorry_hire"&&x.record.targetUid===current.uid);
+  for(const rel of linked)ops.push({action:"delete",table:"documentRelations",uid:rel.uid,expectedRevision:rel.revision});
+  const t=tripRow.record;
+  const cleared:Trip={...t,freightAmount:0,loadingExpenses:0,unloadingExpenses:0,waitingCharges:0,otherExpenses:0,totalTripExpenses:0,lorryHireUid:undefined,updatedAt:now};
+  ops.push({action:"update",table:"trips",uid:tripRow.uid,record:cleared as Trip & Record<string,unknown>,expectedRevision:tripRow.revision});
+  ops.push({action:"create",table:"auditLogs",uid:uid("audit"),record:{...audit(tripRow.uid,"update","Removed cancelled Lorry Hire Voucher "+current.record.voucherNumber+" from trip cost snapshot.")},expectedRevision:0});
+ }
+ await applyCloudBatch(ops);return updated;
+}
