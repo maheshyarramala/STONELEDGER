@@ -311,8 +311,7 @@ export function EwayBillCentreView() {
 
   const openPdf = async (rec: EwayBillRecord) => {
     try {
-      const biz = await getActiveBusinessProfile(db);
-      const bytes = await generateEwayBillSummaryPdf(rec, biz);
+      const bytes = await generateEwayBillSummaryPdf(rec, activeProfile);
       setPreviewTitle(`E-Way Bill Summary — ${rec.localRefNumber}`);
       setPreviewFile(`${rec.localRefNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
       setPreviewBytes(bytes);
@@ -486,7 +485,7 @@ export function EwayBillCentreView() {
                         type="checkbox"
                         aria-label={`Select ${rec.localRefNumber}`}
                         checked={selectedIds.includes(rec.uid)}
-                        onChange={() => toggleSelect(rec.id!)}
+                        onChange={() => toggleSelect(rec.uid)}
                       />
                     </TableCell>
                     <TableCell className="font-mono text-xs">
@@ -545,7 +544,7 @@ export function EwayBillCentreView() {
                         size="sm"
                         title="Export JSON"
                         aria-label="Export JSON"
-                        onClick={() => void handleExport([rec.id!])}
+                        onClick={() => void handleExport([rec.uid])}
                       >
                         <FileJson className="h-3.5 w-3.5" />
                       </Button>
@@ -942,8 +941,9 @@ export function EwayBillCentreView() {
                         size="sm"
                         onClick={async () => {
                           try {
-                            const next = await transitionEwbStatus(activeEwb.id!, 'cancelled', statusReason);
-                            await refreshCloud(); setActiveEwb(next);
+                            if (!activeRow) throw new Error('Cloud revision unavailable. Refresh and retry.');
+                            const next = await transitionCloudEwbStatus(activeRow, 'cancelled', statusReason);
+                            await refreshCloud(); await refreshCloud(); setActiveEwb(next);
                             toast.success('Marked cancelled.');
                           } catch (err) {
                             toast.error(err instanceof Error ? err.message : 'Cancellation failed.');
