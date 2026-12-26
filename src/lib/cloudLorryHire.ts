@@ -72,14 +72,14 @@ export async function saveCloudLorryHire(input:SaveCloudLorryHireInput):Promise<
  if(tripRow){
   const totalTripExpenses=roundCurrency(record.agreedFreight+record.loadingCharges+record.unloadingCharges+record.waitingCharges+record.otherExpenses);
   const updatedTrip:Trip={...trip!,freightAmount:record.agreedFreight,loadingExpenses:record.loadingCharges,unloadingExpenses:record.unloadingCharges,waitingCharges:record.waitingCharges,otherExpenses:record.otherExpenses,totalTripExpenses,lorryHireUid:record.uid,updatedAt:now};
-  ops.push({action:"update",table:"trips",uid:tripRow.uid,record:updatedTrip,expectedRevision:tripRow.revision});
+  ops.push({action:"update",table:"trips",uid:tripRow.uid,record:updatedTrip as Trip & Record<string,unknown>,expectedRevision:tripRow.revision});
   const relation:DocumentRelation={uid:uid("rel"),sourceType:"trip",sourceUid:trip!.uid,sourceNumber:trip!.tripNumber,targetType:"lorry_hire",targetUid:record.uid,targetNumber:voucherNumber,relationType:"trip_to_lorry_hire",createdAt:now};
-  ops.push({action:"create",table:"documentRelations",uid:relation.uid,record:relation,expectedRevision:0});
+  ops.push({action:"create",table:"documentRelations",uid:relation.uid,record:relation as DocumentRelation & Record<string,unknown>,expectedRevision:0});
   ops.push({action:"create",table:"auditLogs",uid:uid("audit"),record:{...audit(trip!.uid,"update","Linked Lorry Hire Voucher "+voucherNumber+"; trip freight and expenses updated.")},expectedRevision:0});
  }
- const nextSeq:DocumentSequence={...(seqRow?.record??{key:sequenceKey,prefix:"SL-LHV",padding:4,includeFY:true,separator:"/",currentValue:0}),uid:sequenceKey,key:sequenceKey,currentValue:sequenceValue,updatedAt:now};
- if(seqRow)ops.push({action:"update",table:"documentSequences",uid:seqRow.uid,record:nextSeq,expectedRevision:seqRow.revision});
- else ops.push({action:"create",table:"documentSequences",uid:sequenceKey,record:nextSeq,expectedRevision:0});
+ const nextSeq:DocumentSequence & {uid:string}={...(seqRow?.record??{key:sequenceKey,prefix:"SL-LHV",padding:4,includeFY:true,separator:"/",currentValue:0}),uid:sequenceKey,key:sequenceKey,currentValue:sequenceValue,updatedAt:now};
+ if(seqRow)ops.push({action:"update",table:"documentSequences",uid:seqRow.uid,record:nextSeq as DocumentSequence & {uid:string} & Record<string,unknown>,expectedRevision:seqRow.revision});
+ else ops.push({action:"create",table:"documentSequences",uid:sequenceKey,record:nextSeq as DocumentSequence & {uid:string} & Record<string,unknown>,expectedRevision:0});
  await applyCloudBatch(ops);
  return record;
 }
