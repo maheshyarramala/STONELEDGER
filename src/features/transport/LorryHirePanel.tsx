@@ -210,7 +210,7 @@ export function LorryHirePanel() {
         freightGstTreatment: gstApplicable ? gstTreatment : 'none',
         freightGstRatePercent: gstApplicable && gstRate.trim() !== '' ? Number(gstRate) : null,
         notes,
-      });
+      };
       if (editing) {
         await updateCloudLorryHire(editing, payload);
         toast.success('Lorry Hire voucher updated in the cloud.');
