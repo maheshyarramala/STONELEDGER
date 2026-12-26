@@ -7,6 +7,7 @@ import type {
   BusinessProfile,
   Customer,
   FinancialAdjustmentRecord,
+  ExpenseRecord,
   OpeningBalanceRecord,
   PaymentRecord,
   PaymentEventRecord,
@@ -40,6 +41,7 @@ type Workspace = {
   paymentEvents: PaymentEventRecord[];
   paymentAllocations: PaymentAllocationRecord[];
   lorryHires: LorryHireRecord[];
+  expenses: ExpenseRecord[];
   advances: AdvanceRecord[];
   advanceAllocations: AdvanceAllocationRecord[];
   openingBalances: OpeningBalanceRecord[];
@@ -68,7 +70,7 @@ export function CloudFinanceReconciliation() {
     if (isRefresh) setRefreshing(true); else setLoading(true);
     setError('');
     try {
-      const [profiles, customers, suppliers, salesInvoices, purchaseInvoices, payments, paymentEvents, paymentAllocations, lorryHires, advances, advanceAllocations, openingBalances, adjustments] = await Promise.all([
+      const [profiles, customers, suppliers, salesInvoices, purchaseInvoices, payments, paymentEvents, paymentAllocations, lorryHires, expenses, advances, advanceAllocations, openingBalances, adjustments] = await Promise.all([
         listAllCloudRecords<BusinessProfile>('businessProfiles'),
         listAllCloudRecords<Customer>('customers'),
         listAllCloudRecords<Supplier>('suppliers'),
@@ -78,6 +80,7 @@ export function CloudFinanceReconciliation() {
         listAllCloudRecords<PaymentEventRecord>('paymentEvents'),
         listAllCloudRecords<PaymentAllocationRecord>('paymentAllocations'),
         listAllCloudRecords<LorryHireRecord>('lorryHires'),
+        listAllCloudRecords<ExpenseRecord>('expenses'),
         listAllCloudRecords<AdvanceRecord>('advances'),
         listAllCloudRecords<AdvanceAllocationRecord>('advanceAllocations'),
         listAllCloudRecords<OpeningBalanceRecord>('openingBalances'),
@@ -94,6 +97,7 @@ export function CloudFinanceReconciliation() {
         paymentEvents: paymentEvents.map((x) => x.record),
         paymentAllocations: paymentAllocations.map((x) => x.record),
         lorryHires: lorryHires.map((x) => x.record),
+        expenses: expenses.map((x) => x.record),
         advances: advances.map((x) => x.record),
         advanceAllocations: advanceAllocations.map((x) => x.record),
         openingBalances: openingBalances.map((x) => x.record),
