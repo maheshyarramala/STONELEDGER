@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LorryHireRecord, Trip } from "../../db/types";
 import { removeLorryHireTripCosts } from "../cloudLorryHire";
+import { applyLorryHireAdvance, reverseLorryHireAdvance, getLorryHireOutstanding, isLorryHireEligibleForTransporterPayment } from "../finance";
 
 const trip = (overrides: Partial<Trip> = {}): Trip => ({
  uid: "trip-1", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z",
@@ -35,5 +36,28 @@ describe("removeLorryHireTripCosts", () => {
   const result = removeLorryHireTripCosts(trip({ freightAmount: 200, totalTripExpenses: 200 }), hire());
   expect(result.freightAmount).toBe(0);
   expect(result.totalTripExpenses).toBe(0);
+ });
+});
+
+describe("Lorry Hire settlement calculations", () => {
+ it("reduces the voucher balance when a transporter advance is adjusted", () => {
+  const updated = applyLorryHireAdvance(hire(), 300);
+  expect(updated.advancePaid).toBe(300);
+  expect(updated.balancePayable).toBe(900);
+  expect(updated.paymentStatus).toBe("partial");
+  expect(getLorryHireOutstanding(updated)).toBe(900);
+ });
+ it("restores the voucher balance when an advance adjustment is reversed", () => {
+  const adjusted = applyLorryHireAdvance(hire(), 300);
+  const reversed = reverseLorryHireAdvance(adjusted, 300);
+  expect(reversed.advancePaid).toBe(0);
+  expect(reversed.balancePayable).toBe(1200);
+  expect(reversed.paymentStatus).toBe("unpaid");
+ });
+ it("only permits transporter payouts for confirmed vouchers belonging to that transporter", () => {
+  const record = { ...hire(), transporterUid: "transporter-1" };
+  expect(isLorryHireEligibleForTransporterPayment(record, "transporter_payment", "transporter-1")).toBe(true);
+  expect(isLorryHireEligibleForTransporterPayment(record, "transporter_payment", "transporter-2")).toBe(false);
+  expect(isLorryHireEligibleForTransporterPayment({ ...record, status: "cancelled" }, "transporter_payment", "transporter-1")).toBe(false);
  });
 });
