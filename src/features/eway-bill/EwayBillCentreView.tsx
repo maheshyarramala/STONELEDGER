@@ -110,13 +110,14 @@ export function EwayBillCentreView() {
     setEvents(data.events.map(row => row.record).filter(evt => !activeEwb || evt.ewayBillUid === activeEwb.uid));
     if (activeEwb) { const row = data.ewbs.find(x => x.uid === activeEwb.uid); if (row) { setActiveRow(row); setActiveEwb(row.record); } }
     setLoading(false);
+    return data;
   }, [activeEwb?.uid]);
   React.useEffect(() => { void refreshCloud().catch(err => toast.error(err instanceof Error ? err.message : 'Cloud EWB load failed.')); }, [refreshCloud]);
   React.useEffect(() => { const refresh = () => { if (document.visibilityState === 'visible') void refreshCloud(); }; window.addEventListener('focus', refresh); document.addEventListener('visibilitychange', refresh); return () => { window.removeEventListener('focus', refresh); document.removeEventListener('visibilitychange', refresh); }; }, [refreshCloud]);
   const ewbs = React.useMemo(() => cloudRows.map(row => row.record), [cloudRows]);
 
-  const openEditor = (rec: EwayBillRecord) => {
-    setActiveRow(cloudRows.find(row => row.uid === rec.uid) ?? null);
+  const openEditor = (rec: EwayBillRecord, rowOverride?: CloudEwayBill) => {
+    setActiveRow(rowOverride ?? cloudRows.find(row => row.uid === rec.uid) ?? null);
     setEvents(cloudRows.length ? events.filter(evt => evt.ewayBillUid === rec.uid) : []);
     setActiveEwb(rec);
     setEditorTab('part-a');
@@ -173,8 +174,8 @@ export function EwayBillCentreView() {
       );
       setCreateOpen(false);
       setCreateDistanceKm(0);
-      await refreshCloud();
-      openEditor(created);
+      const refreshed = await refreshCloud();
+      openEditor(created, refreshed.ewbs.find(row => row.uid === created.uid));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to create E-Way Bill draft.');
     }
@@ -939,7 +940,7 @@ export function EwayBillCentreView() {
                           try {
                             if (!activeRow) throw new Error('Cloud revision unavailable. Refresh and retry.');
                             const next = await transitionCloudEwbStatus(activeRow, 'cancelled', statusReason);
-                            await refreshCloud(); await refreshCloud(); setActiveEwb(next);
+                            await refreshCloud(); setActiveEwb(next);
                             toast.success('Marked cancelled.');
                           } catch (err) {
                             toast.error(err instanceof Error ? err.message : 'Cancellation failed.');
