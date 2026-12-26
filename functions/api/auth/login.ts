@@ -1,4 +1,4 @@
-import { Env, clientIp, createSession, fail, json, passwordHash, readJson, rateLimit, sameOrigin, sessionCookie } from "../_lib/auth";
+import { Env, PASSWORD_ITERATIONS, clientIp, createSession, fail, json, passwordHash, readJson, rateLimit, sameOrigin, sessionCookie } from "../_lib/auth";
 
 interface LoginBody { username: string; password: string }
 
@@ -14,7 +14,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const user = await env.DB.prepare("SELECT id,username,email,password_hash,password_salt,password_iterations FROM app_users WHERE username = ? COLLATE NOCASE")
     .bind(body.username.trim()).first<{id:number;username:string;email:string;password_hash:string;password_salt:string;password_iterations:number}>();
   const salt = user?.password_salt ?? "00000000000000000000000000000000";
-  const candidate = await passwordHash(body.password, salt, user?.password_iterations ?? 310000);
+  const candidate = await passwordHash(body.password, salt, user?.password_iterations ?? PASSWORD_ITERATIONS);
   if (!user || candidate !== user.password_hash) return fail("Username or password is incorrect.", 401);
   const token = await createSession(env, user.id);
   await env.DB.prepare("INSERT INTO cloud_audit_log(id,actor_user_id,action,created_at) VALUES(?,?,'login',?)")
