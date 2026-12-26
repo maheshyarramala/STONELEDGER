@@ -84,6 +84,38 @@ async function allocate(type: DocumentSequenceType, fy: string, entityUid: strin
     : {action:"create",table:"documentSequences",uid:key,record:{...sequence,uid:key},expectedRevision:0};
   return {number,value,sequence,operation,history:sequenceHistory(type,fy,number,value,entityUid,"allocated",note)};
 }
+function validateSalesOrderInvoiceQuantities(
+  order: SalesOrder,
+  invoiceLines: Array<{ sourceOrderLineId?: string; productUid: string; productName: string; quantity: number }>,
+  existingInvoices: CloudRecord<SalesInvoice>[],
+  excludeInvoiceUid?: string,
+): void {
+  const orderLines = new Map(order.items.map((line) => [line.id, line]));
+  const previouslyInvoiced: Record<string, number> = {};
+  for (const row of existingInvoices) {
+    const invoice = row.record;
+    if (invoice.documentKind !== "tax_invoice" || invoice.salesOrderUid !== order.uid ||
+        invoice.status === "cancelled" || invoice.status === "draft" || invoice.uid === excludeInvoiceUid) continue;
+    for (const line of invoice.items) {
+      if (!line.sourceOrderLineId) continue;
+      previouslyInvoiced[line.sourceOrderLineId] = roundWeight((previouslyInvoiced[line.sourceOrderLineId] || 0) + line.quantity);
+    }
+  }
+  const requested: Record<string, number> = {};
+  for (const line of invoiceLines) {
+    if (!line.sourceOrderLineId) continue;
+    const source = orderLines.get(line.sourceOrderLineId);
+    if (!source) throw new Error(line.productName + ": invoice line references a Sales Order line that does not belong to " + order.orderNumber + ".");
+    if (source.productUid !== line.productUid) throw new Error(line.productName + ": product does not match the referenced Sales Order line.");
+    requested[source.id] = roundWeight((requested[source.id] || 0) + line.quantity);
+  }
+  for (const [lineId, quantity] of Object.entries(requested)) {
+    const source = orderLines.get(lineId)!;
+    const remaining = Math.max(0, roundWeight(source.quantity - (previouslyInvoiced[lineId] || 0)));
+    if (quantity - remaining > 0.0005) throw new Error(source.productName + ": combined invoice quantity exceeds remaining Sales Order quantity (" + remaining + ").");
+  }
+}
+
 export async function loadCloudSalesInvoiceRecords(kind?: SalesInvoice["documentKind"]): Promise<CloudSalesInvoice[]> {
   const rows=await listAllCloudRecords<SalesInvoice>("salesInvoices");
   return rows.filter(x=>!kind || x.record.documentKind===kind).sort((a,b)=>b.record.createdAt.localeCompare(a.record.createdAt));
@@ -116,11 +148,7 @@ export async function saveCloudSalesInvoiceDraft(input:SaveCloudSalesInvoiceInpu
   const gst=calculateGstDocument({supplierStateCode:biz.address.stateCode,placeOfSupplyStateCode:input.placeOfSupplyStateCode,lines:input.lines,invoiceDiscountPercent:input.invoiceDiscountPercent,invoiceDiscountAmount:input.invoiceDiscountAmount,roundOffEnabled:input.roundOffEnabled!==false,requireGstRateForAllLines:true});
   const fy=getFinancialYear(input.invoiceDate), terms=input.paymentTermsDays??order?.paymentTermsDays??customer.paymentTermsDays??0;
   const now=new Date().toISOString(), due=input.dueDate||addDays(input.invoiceDate,terms);
-  if(input.documentKind==="tax_invoice"&&order){
-    const totals:Record<string,number>={};
-    for(const row of allInvoices){const inv=row.record;if(inv.documentKind!=="tax_invoice"||inv.salesOrderUid!==order.uid||inv.status==="cancelled"||inv.status==="draft"||inv.uid===current?.record.uid)continue;for(const line of inv.items){const k=line.sourceOrderLineId||line.productUid;totals[k]=roundWeight((totals[k]||0)+line.quantity);}}
-    for(const line of gst.items){if(!line.sourceOrderLineId)continue;const orderLine=order.items.find(x=>x.id===line.sourceOrderLineId);if(!orderLine)continue;const remaining=Math.max(0,roundWeight(orderLine.quantity-(totals[orderLine.id]||0)));if(line.quantity-remaining>0.0005)throw new Error(line.productName+": quantity exceeds remaining eligible Sales Order quantity ("+remaining+").");}
-  }
+  if (input.documentKind === "tax_invoice" && order) validateSalesOrderInvoiceQuantities(order, gst.items, allInvoices, current?.record.uid);
   if(current){
     const old=current.record;
     const updated:SalesInvoice={...old,updatedAt:now,invoiceDate:input.invoiceDate,financialYear:fy,dueDate:due,paymentTermsDays:terms,transactionModel:input.transactionModel,salesOrderUid:order?.uid??"",salesOrderNumber:order?.orderNumber??"",supplierUid:supplier?.uid??"",supplierNameSnapshot:supplier?.factoryName??"",businessSnapshot:biz,customerUid:customer.uid,billToSnapshot:billSnap,shipToSnapshot:shipSnap,placeOfSupplyStateCode:gst.placeOfSupplyStateCode,placeOfSupplyStateName:gst.placeOfSupplyStateName,supplyType:gst.supplyType,isInterState:gst.isInterState,reverseCharge:Boolean(input.reverseCharge),vehicleNumber:input.vehicleNumber?.replace(/\s+/g,"").toUpperCase()||undefined,transporterName:input.transporterName?.trim()||undefined,items:gst.items,subtotal:gst.subtotal,lineDiscountTotal:gst.lineDiscountTotal,invoiceDiscountPercent:input.invoiceDiscountPercent??0,invoiceDiscountAmount:gst.invoiceDiscountAmount,discountTotal:gst.discountTotal,taxableValue:gst.taxableValue,cgstTotal:gst.cgstTotal,sgstTotal:gst.sgstTotal,igstTotal:gst.igstTotal,taxTotal:gst.taxTotal,roundOffEnabled:gst.roundOffEnabled,roundOff:gst.roundOff,totalAmount:gst.totalAmount,amountInWords:gst.amountInWords,balanceDue:input.documentKind==="tax_invoice"?gst.totalAmount-(old.receivedAmount??0):0,termsAndConditions:input.termsAndConditions?.trim()??"",declaration:input.declaration?.trim()??"",validationWarnings:[...gst.validationErrors,...gst.validationWarnings],notes:(input.notes??"").trim()};
@@ -147,7 +175,7 @@ export async function finalizeCloudSalesInvoice(current:CloudSalesInvoice):Promi
   const gst=calculateGstDocument({supplierStateCode:biz.address.stateCode,placeOfSupplyStateCode:existing.placeOfSupplyStateCode,lines:existing.items.map(x=>({id:x.id,productUid:x.productUid,productName:x.productName,description:x.description,hsnCode:x.hsnCode,unit:x.unit,customUnitLabel:x.customUnitLabel,sourceOrderLineId:x.sourceOrderLineId,sourceProformaLineId:x.sourceProformaLineId,quantity:x.quantity,rate:x.rate,discountPercent:x.discountPercent,discountAmount:x.discountAmount,gstRatePercent:x.gstRateConfigured===false?null:x.gstRatePercent})),invoiceDiscountPercent:existing.invoiceDiscountPercent,invoiceDiscountAmount:(existing.invoiceDiscountPercent??0)>0?0:existing.invoiceDiscountAmount,roundOffEnabled:existing.roundOffEnabled!==false,requireGstRateForAllLines:true});
   if(!gst.validForFinalization)throw new Error("Cannot finalize invoice: "+gst.validationErrors.join(" "));
   const order=orders.find(x=>x.record.uid===existing.salesOrderUid)?.record;
-  if(order){const totals:Record<string,number>={};for(const row of allInvoices){const inv=row.record;if(inv.documentKind!=="tax_invoice"||inv.salesOrderUid!==order.uid||inv.status==="cancelled"||inv.status==="draft"||inv.uid===existing.uid)continue;for(const line of inv.items){const k=line.sourceOrderLineId||line.productUid;totals[k]=roundWeight((totals[k]||0)+line.quantity);}}for(const line of gst.items){if(!line.sourceOrderLineId)continue;const ol=order.items.find(x=>x.id===line.sourceOrderLineId);if(!ol)continue;const remaining=Math.max(0,roundWeight(ol.quantity-(totals[ol.id]||0)));if(line.quantity-remaining>0.0005)throw new Error("Over-invoicing blocked for "+line.productName+": remaining "+remaining+".");}}
+  if (order) validateSalesOrderInvoiceQuantities(order, gst.items, allInvoices, existing.uid);
   const fy=getFinancialYear(existing.invoiceDate),alloc=await allocate("sales_invoice",fy,existing.uid,"Finalized tax invoice.",sequences as CloudSequence[]),now=new Date().toISOString();
   const finalized:SalesInvoice={...existing,invoiceNumber:alloc.number,financialYear:fy,updatedAt:now,finalizedAt:now,businessSnapshot:biz,placeOfSupplyStateCode:gst.placeOfSupplyStateCode,placeOfSupplyStateName:gst.placeOfSupplyStateName,supplyType:gst.supplyType,isInterState:gst.isInterState,items:gst.items,subtotal:gst.subtotal,lineDiscountTotal:gst.lineDiscountTotal,invoiceDiscountAmount:gst.invoiceDiscountAmount,discountTotal:gst.discountTotal,taxableValue:gst.taxableValue,cgstTotal:gst.cgstTotal,sgstTotal:gst.sgstTotal,igstTotal:gst.igstTotal,taxTotal:gst.taxTotal,roundOff:gst.roundOff,totalAmount:gst.totalAmount,amountInWords:gst.amountInWords,balanceDue:roundCurrency(gst.totalAmount-(existing.receivedAmount??0)),validationWarnings:gst.validationWarnings,isImmutable:true,status:"finalized"};
   const snap:DocumentSnapshotRecord={uid:uid("snap"),documentType:"tax_invoice",documentUid:finalized.uid,documentNumber:finalized.invoiceNumber,financialYear:fy,snapshotVersion:1,businessSnapshot:biz,partySnapshot:clone(finalized.billToSnapshot),shipToSnapshot:clone(finalized.shipToSnapshot),documentPayloadJson:JSON.stringify(finalized),sealedAt:now};
@@ -190,11 +218,9 @@ export async function convertCloudProformaToTaxInvoiceDraft(
  const source=invoices.find(x=>x.record.uid===proformaUid);if(!source)throw new Error("Proforma invoice was not found in the cloud.");
  const proforma=source.record;if(proforma.documentKind!=="proforma_invoice")throw new Error("Only Proforma Invoices can be converted.");
  if(proforma.status==="cancelled"||proforma.status==="converted"||proforma.convertedToInvoiceUid)throw new Error("This Proforma Invoice has already been cancelled or converted.");
- if(proforma.salesOrderUid){
-  const order=orders.find(x=>x.record.uid===proforma.salesOrderUid)?.record;
-  if(order){const totals:Record<string,number>={};for(const row of invoices){const inv=row.record;if(inv.documentKind!=="tax_invoice"||inv.salesOrderUid!==order.uid||inv.status==="cancelled"||inv.status==="draft")continue;for(const line of inv.items){const key=line.sourceOrderLineId||line.productUid;totals[key]=roundWeight((totals[key]||0)+line.quantity);}}
-   for(const line of proforma.items){if(!line.sourceOrderLineId)continue;const orderLine=order.items.find(x=>x.id===line.sourceOrderLineId);if(!orderLine)continue;const remaining=Math.max(0,roundWeight(orderLine.quantity-(totals[orderLine.id]||0)));if(line.quantity-remaining>0.0005)throw new Error("Cannot convert "+proforma.invoiceNumber+": "+line.productName+" quantity exceeds remaining Sales Order quantity ("+remaining+").");}
-  }
+ if (proforma.salesOrderUid) {
+  const order = orders.find((x) => x.record.uid === proforma.salesOrderUid)?.record;
+  if (order) validateSalesOrderInvoiceQuantities(order, proforma.items, invoices);
  }
  const ps=profiles.map(x=>x.record),profile=ps.filter(x=>x.isActive).sort((a,b)=>(b.version??1)-(a.version??1))[0]??ps.sort((a,b)=>(b.version??1)-(a.version??1))[0];
  const now=new Date().toISOString(),fy=getFinancialYear(invoiceDate),draftUid=uid("sinv");
