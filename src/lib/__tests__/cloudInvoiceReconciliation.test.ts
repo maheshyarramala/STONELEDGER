@@ -39,8 +39,8 @@ describe("cloud invoice reconciliation", () => {
     const issues = reconcileCloudInvoices({
       salesInvoices: [], purchaseInvoices: [purchase({ paidAmount: 1100, totalAmount: 1000 })],
       payments: [payment({ amount: 2000, allocations: [
-        { invoiceUid: "pi-1", invoiceNumber: "PI-001", targetType: "purchase_invoice", allocatedAmount: 300 },
-        { invoiceUid: "pi-1", invoiceNumber: "PI-001", targetType: "purchase_invoice", allocatedAmount: 300 },
+        { invoiceUid: "pi-1", invoiceNumber: "PI-001", targetType: "purchase_invoice", allocatedAmount: 1100 },
+        { invoiceUid: "pi-1", invoiceNumber: "PI-001", targetType: "purchase_invoice", allocatedAmount: 1100 },
       ] })],
       advanceAllocations: [], advances: [],
     });
