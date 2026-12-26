@@ -71,6 +71,9 @@ export async function loadCloudPaymentWorkspace(){
 }
 export async function recordCloudPayment(input:RecordCloudPaymentInput):Promise<{payment:PaymentRecord;receipt?:ReceiptRecord;advance?:AdvanceRecord}>{
  const amount=roundCurrency(input.amount);if(!Number.isFinite(amount)||amount<=0)throw new Error("Payment amount must be greater than zero.");
+ const unsupported=(input.allocations??[]).find(x=>x.targetType==="lorry_hire"||x.targetType==="expense");
+ if(unsupported)throw new Error("Transport voucher and expense settlement are not enabled yet; those dependent modules must be cloud-backed first.");
+ if(input.partyType==="transporter")throw new Error("Transporter payouts are not enabled until Lorry Hire and transporter payment workflows are fully cloud-backed.");
  const fy=getFinancialYear(input.paymentDate),now=new Date().toISOString();
  const direction:PaymentRecord["direction"]=input.paymentType==="customer_receipt"||input.paymentType==="customer_advance"?"received_from_customer":input.paymentType==="supplier_payment"||input.paymentType==="supplier_advance"?"paid_to_supplier":input.paymentType==="transporter_payment"||input.paymentType==="transport_advance"?"paid_to_transporter":input.paymentType==="refund_to_customer"?"refund_paid":input.paymentType==="refund_from_supplier"?"refund_received":"paid_other";
  const [profiles,customers,suppliers,transporters,sales,purchases,hires,expenses,sequences]=await Promise.all([
