@@ -9,13 +9,15 @@ import type {
   FinancialAdjustmentRecord,
   OpeningBalanceRecord,
   PaymentRecord,
+  PaymentAllocationRecord,
+  LorryHireRecord,
   PurchaseInvoice,
   SalesInvoice,
   Supplier,
 } from '@/src/db/types';
 import { listAllCloudRecords } from '@/src/lib/cloudData';
 import { buildCustomerLedger, buildSupplierLedger, AGEING_BUCKET_LABELS } from '@/src/lib/finance';
-import { reconcileCloudInvoices } from '@/src/lib/cloudInvoiceReconciliation';
+import { reconcileCloudInvoices, reconcileCloudTransporterSettlements } from '@/src/lib/cloudInvoiceReconciliation';
 import { generatePartyLedgerPdf } from '@/src/lib/pdf/financePdf';
 import { downloadCsv } from '@/src/lib/finance/csv';
 import { formatDateIN, formatINR, getTodayISO } from '@/src/lib/format';
@@ -34,6 +36,8 @@ type Workspace = {
   salesInvoices: SalesInvoice[];
   purchaseInvoices: PurchaseInvoice[];
   payments: PaymentRecord[];
+  paymentAllocations: PaymentAllocationRecord[];
+  lorryHires: LorryHireRecord[];
   advances: AdvanceRecord[];
   advanceAllocations: AdvanceAllocationRecord[];
   openingBalances: OpeningBalanceRecord[];
@@ -62,13 +66,15 @@ export function CloudFinanceReconciliation() {
     if (isRefresh) setRefreshing(true); else setLoading(true);
     setError('');
     try {
-      const [profiles, customers, suppliers, salesInvoices, purchaseInvoices, payments, advances, advanceAllocations, openingBalances, adjustments] = await Promise.all([
+      const [profiles, customers, suppliers, salesInvoices, purchaseInvoices, payments, paymentAllocations, lorryHires, advances, advanceAllocations, openingBalances, adjustments] = await Promise.all([
         listAllCloudRecords<BusinessProfile>('businessProfiles'),
         listAllCloudRecords<Customer>('customers'),
         listAllCloudRecords<Supplier>('suppliers'),
         listAllCloudRecords<SalesInvoice>('salesInvoices'),
         listAllCloudRecords<PurchaseInvoice>('purchaseInvoices'),
         listAllCloudRecords<PaymentRecord>('payments'),
+        listAllCloudRecords<PaymentAllocationRecord>('paymentAllocations'),
+        listAllCloudRecords<LorryHireRecord>('lorryHires'),
         listAllCloudRecords<AdvanceRecord>('advances'),
         listAllCloudRecords<AdvanceAllocationRecord>('advanceAllocations'),
         listAllCloudRecords<OpeningBalanceRecord>('openingBalances'),
@@ -82,6 +88,8 @@ export function CloudFinanceReconciliation() {
         salesInvoices: salesInvoices.map((x) => x.record),
         purchaseInvoices: purchaseInvoices.map((x) => x.record),
         payments: payments.map((x) => x.record),
+        paymentAllocations: paymentAllocations.map((x) => x.record),
+        lorryHires: lorryHires.map((x) => x.record),
         advances: advances.map((x) => x.record),
         advanceAllocations: advanceAllocations.map((x) => x.record),
         openingBalances: openingBalances.map((x) => x.record),
@@ -140,8 +148,10 @@ export function CloudFinanceReconciliation() {
     advanceAllocations: workspace.advanceAllocations,
     advances: workspace.advances,
   }) : [], [workspace]);
-  const reconciliationErrors = reconciliationIssues.filter((issue) => issue.severity === 'error').length;
-  const reconciliationWarnings = reconciliationIssues.filter((issue) => issue.severity === 'warning').length;
+  const transporterSettlementIssues = React.useMemo(() => workspace ? reconcileCloudTransporterSettlements({ lorryHires: workspace.lorryHires, payments: workspace.payments, paymentAllocations: workspace.paymentAllocations, advances: workspace.advances, advanceAllocations: workspace.advanceAllocations }) : [], [workspace]);
+  const allReconciliationIssues = [...reconciliationIssues, ...transporterSettlementIssues];
+  const reconciliationErrors = allReconciliationIssues.filter((issue) => issue.severity === 'error').length;
+  const reconciliationWarnings = allReconciliationIssues.filter((issue) => issue.severity === 'warning').length;
 
   const ledgers = mode === 'customer' ? customerLedgers : supplierLedgers;
   const selectedLedger = ledgers.find((x) => x.partyUid === selectedUid) ?? null;
@@ -218,11 +228,11 @@ export function CloudFinanceReconciliation() {
           </CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
-          {reconciliationIssues.length === 0 ? (
+          {allReconciliationIssues.length === 0 ? (
             <p className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">No allocation or invoice-balance mismatches found in the currently cloud-backed records.</p>
           ) : (
             <div className="max-h-72 space-y-2 overflow-y-auto">
-              {reconciliationIssues.map((issue) => (
+              {allReconciliationIssues.map((issue) => (
                 <div key={issue.id} className="flex flex-col gap-1 rounded-md border p-3 text-xs sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0">
                     <p className="font-medium">{issue.documentNumber} · {issue.severity === 'error' ? 'Error' : 'Review'}</p>
@@ -233,7 +243,7 @@ export function CloudFinanceReconciliation() {
               ))}
             </div>
           )}
-          <p className="text-xs text-muted-foreground">Checks compare posted payment allocations and active advance adjustments with finalized invoice paid totals. Drafts, cancelled documents, and reversed transactions are excluded. This is a diagnostic report; it does not alter accounting records.</p>
+          <p className="text-xs text-muted-foreground">Checks compare invoice allocations and finalized invoice balances, plus transporter payout and advance allocation rows against Lorry Hire voucher and advance balances. Drafts, cancelled documents, and reversed transactions are excluded. This is a diagnostic report; it does not alter accounting records.</p>
         </CardContent>
       </Card>
 
