@@ -21,14 +21,41 @@ export function reconcileCloudInvoices(input: {
   advances: AdvanceRecord[];
 }): InvoiceReconciliationIssue[] {
   const issues: InvoiceReconciliationIssue[] = [];
-  const invoices = new Map<string, { type: "sales_invoice" | "purchase_invoice"; uid: string; number: string; partyUid: string; total: number; paid: number; status: string }>();
+  const invoices = new Map<string, { type: "sales_invoice" | "purchase_invoice"; uid: string; number: string; partyUid: string; total: number; paid: number; balance: number; status: string }>();
+  const salesByUid = new Map(input.salesInvoices.map((invoice) => [invoice.uid, invoice]));
+  const noteTotals = new Map<string, { credit: number; debit: number }>();
+  for (const note of input.salesInvoices) {
+    if (note.documentKind !== "credit_note" && note.documentKind !== "debit_note") continue;
+    if (note.status === "draft" || note.status === "cancelled") continue;
+    const original = note.originalInvoiceUid ? salesByUid.get(note.originalInvoiceUid) : undefined;
+    if (!original || original.documentKind !== "tax_invoice" || original.status === "draft" || original.status === "cancelled") {
+      issues.push({ id: "note-orphan:" + note.uid, severity: "error", documentType: "sales_invoice", documentUid: note.uid, documentNumber: note.invoiceNumber, amount: money(note.totalAmount), message: "Posted credit/debit note does not reference an active original Tax Invoice." });
+      continue;
+    }
+    if (note.customerUid !== original.customerUid) {
+      issues.push({ id: "note-party:" + note.uid, severity: "error", documentType: "sales_invoice", documentUid: note.uid, documentNumber: note.invoiceNumber, amount: money(note.totalAmount), message: "Adjustment note customer does not match its original Tax Invoice." });
+    }
+    if (!Number.isFinite(note.totalAmount) || note.totalAmount <= 0) {
+      issues.push({ id: "note-amount:" + note.uid, severity: "error", documentType: "sales_invoice", documentUid: note.uid, documentNumber: note.invoiceNumber, amount: money(note.totalAmount), message: "Posted adjustment note must have a positive amount." });
+      continue;
+    }
+    const totals = noteTotals.get(original.uid) ?? { credit: 0, debit: 0 };
+    if (note.documentKind === "credit_note") totals.credit = money(totals.credit + note.totalAmount);
+    else totals.debit = money(totals.debit + note.totalAmount);
+    noteTotals.set(original.uid, totals);
+  }
   for (const invoice of input.salesInvoices) {
     if (invoice.documentKind !== "tax_invoice" || invoice.status === "draft" || invoice.status === "cancelled") continue;
-    invoices.set(invoice.uid, { type: "sales_invoice", uid: invoice.uid, number: invoice.invoiceNumber, partyUid: invoice.customerUid, total: money(invoice.totalAmount), paid: money(invoice.receivedAmount), status: invoice.status });
+    const notes = noteTotals.get(invoice.uid) ?? { credit: 0, debit: 0 };
+    const adjustedTotal = money(invoice.totalAmount + notes.debit - notes.credit);
+    if (adjustedTotal < -0.01) {
+      issues.push({ id: "note-overadjusted:" + invoice.uid, severity: "error", documentType: "sales_invoice", documentUid: invoice.uid, documentNumber: invoice.invoiceNumber, amount: money(Math.abs(adjustedTotal)), message: "Posted credit notes exceed the original invoice value after debit-note adjustments." });
+    }
+    invoices.set(invoice.uid, { type: "sales_invoice", uid: invoice.uid, number: invoice.invoiceNumber, partyUid: invoice.customerUid, total: Math.max(0, adjustedTotal), paid: money(invoice.receivedAmount), balance: money(invoice.balanceDue), status: invoice.status });
   }
   for (const invoice of input.purchaseInvoices) {
     if (invoice.status === "draft" || invoice.status === "cancelled") continue;
-    invoices.set(invoice.uid, { type: "purchase_invoice", uid: invoice.uid, number: invoice.invoiceNumber, partyUid: invoice.supplierUid, total: money(invoice.totalAmount), paid: money(invoice.paidAmount), status: invoice.status });
+    invoices.set(invoice.uid, { type: "purchase_invoice", uid: invoice.uid, number: invoice.invoiceNumber, partyUid: invoice.supplierUid, total: money(invoice.totalAmount), paid: money(invoice.paidAmount), balance: money(invoice.balanceDue), status: invoice.status });
   }
 
   const settled = new Map<string, number>();
@@ -86,6 +113,10 @@ export function reconcileCloudInvoices(input: {
     }
     if (Math.abs(recordedPaid - allocatedPaid) > 0.01) {
       issues.push({ id: "balance-drift:" + invoice.uid, severity: "warning", documentType: invoice.type, documentUid: invoice.uid, documentNumber: invoice.number, amount: money(Math.abs(recordedPaid - allocatedPaid)), message: "Invoice paid amount does not match its active payment and advance allocations." });
+    }
+    const expectedOutstanding = money(Math.max(0, invoice.total - recordedPaid));
+    if (Math.abs(invoice.balance - expectedOutstanding) > 0.01) {
+      issues.push({ id: "outstanding-drift:" + invoice.uid, severity: "warning", documentType: invoice.type, documentUid: invoice.uid, documentNumber: invoice.number, amount: money(Math.abs(invoice.balance - expectedOutstanding)), message: "Stored invoice outstanding balance does not match the adjusted total less receipts and advances." });
     }
   }
   return issues.sort((a, b) => (a.severity === b.severity ? a.documentNumber.localeCompare(b.documentNumber) : a.severity === "error" ? -1 : 1));
