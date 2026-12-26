@@ -25,6 +25,7 @@ import type {
   Customer,
   Product,
   PurchaseOrder,
+  ExpenseRecord,
   Supplier,
 } from '@/src/db/types';
 import {
@@ -42,6 +43,7 @@ import {
   type PricingLineInput,
 } from '@/src/lib/pricing';
 import { computeQuantitySummary } from '@/src/lib/quantity';
+import { OrderExpenseSummaryCard } from './OrderExpenseSummary';
 import { listAllCloudRecords } from '@/src/lib/cloudData';
 import {
   changeCloudSalesOrderStatus,
@@ -107,6 +109,7 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
   const [suppliers, setSuppliers] = React.useState<Supplier[]>([]);
   const [products, setProducts] = React.useState<Product[]>([]);
   const [businessProfile, setBusinessProfile] = React.useState<BusinessProfile>();
+  const [cloudExpenses, setCloudExpenses] = React.useState<ExpenseRecord[]>([]);
   const [cloudOrderRows, setCloudOrderRows] = React.useState<CloudSalesOrder[]>([]);
   const [dataLoading, setDataLoading] = React.useState(true);
   const [dataError, setDataError] = React.useState<string | null>(null);
@@ -114,15 +117,17 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
   const refreshCloudData = React.useCallback(async () => {
     setDataError(null);
     try {
-      const [orders, purchaseRows, customerRows, supplierRows, productRows, profileRows] = await Promise.all([
+      const [orders, purchaseRows, customerRows, supplierRows, productRows, profileRows, expenseRows] = await Promise.all([
         loadCloudSalesOrderRecords(),
         loadCloudPurchaseOrders(),
         listAllCloudRecords<Customer>('customers'),
         listAllCloudRecords<Supplier>('suppliers'),
         listAllCloudRecords<Product>('products'),
         listAllCloudRecords<BusinessProfile>('businessProfiles'),
+        listAllCloudRecords<ExpenseRecord>('expenses'),
       ]);
       setCloudOrderRows(orders);
+      setCloudExpenses(expenseRows.map((row) => row.record));
       setSalesOrders(orders.map((row) => row.record));
       setPurchaseOrders(purchaseRows.map((row) => row.record));
       setCustomers(customerRows.map((row) => row.record).sort((a, b) => a.legalName.localeCompare(b.legalName)));
@@ -642,6 +647,8 @@ export function SalesOrdersView({ settings }: SalesOrdersViewProps) {
             )}
           </div>
         </div>
+
+        <OrderExpenseSummaryCard order={selectedOrder} expenses={cloudExpenses} orderType="sales" />
 
         {/* Quantity Progress + Estimated Margin */}
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
