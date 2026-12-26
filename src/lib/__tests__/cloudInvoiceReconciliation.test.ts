@@ -244,4 +244,23 @@ describe("cloud invoice reconciliation", () => {
     const legacyIssues = reconcileCloudTransporterSettlements({lorryHires:[],payments:[active],paymentAllocations:[],advances:[],advanceAllocations:[]});
     expect(legacyIssues.some(x=>x.id==="transporter-payment-events-missing:"+active.uid&&x.severity==="warning")).toBe(true);
   });
+
+
+  it("flags payout allocation references that do not match their parent payment", () => {
+    const payment = {uid:"pay-ref-mismatch",referenceNumber:"TPV-CANONICAL",status:"posted",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-1",amount:250} as PaymentRecord;
+    const allocation = {uid:"pa-ref-mismatch",paymentUid:payment.uid,paymentRefNumber:"TPV-STALE",targetType:"lorry_hire",targetUid:"lh-ref",partyType:"transporter",partyUid:"tr-1",allocatedAmount:250,status:"active"} as any;
+    const issues = reconcileCloudTransporterSettlements({lorryHires:[],payments:[payment],paymentAllocations:[allocation],advances:[],advanceAllocations:[]});
+    expect(issues.some(x=>x.id==="transporter-payout-reference:"+allocation.uid)).toBe(true);
+  });
+
+  it("flags orphan payment events and terminal event status mismatches", () => {
+    const payment = {uid:"pay-terminal",referenceNumber:"TPV-TERMINAL",status:"reversed",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-1",amount:100,mode:"cash"} as PaymentRecord;
+    const events = [
+      {uid:"evt-terminal-wrong",paymentUid:payment.uid,paymentRefNumber:payment.referenceNumber,eventType:"cancelled",amount:100,summary:"Cancelled",actor:"StoneLedger"},
+      {uid:"evt-orphan",paymentUid:"missing-payment",paymentRefNumber:"TPV-ORPHAN",eventType:"created",summary:"Created",actor:"StoneLedger"},
+    ] as PaymentEventRecord[];
+    const issues = reconcileCloudTransporterSettlements({lorryHires:[],payments:[payment],paymentAllocations:[],advances:[],advanceAllocations:[],paymentEvents:events});
+    expect(issues.some(x=>x.id==="transporter-payment-terminal-event-mismatch:"+payment.uid)).toBe(true);
+    expect(issues.some(x=>x.id==="transporter-payment-event-orphan:evt-orphan")).toBe(true);
+  });
 });

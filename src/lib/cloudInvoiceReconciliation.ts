@@ -149,6 +149,8 @@ export function reconcileCloudTransporterSettlements(input: { lorryHires: LorryH
   const source = payments.get(a.paymentUid);
   if (!source || !activePayment(source)) {
    issues.push({id:"transporter-payout-source:"+a.uid,severity:"error",documentType:"payment",documentUid:a.uid,documentNumber:a.paymentRefNumber,amount:money(a.allocatedAmount),message:!source?"Active payout allocation references a missing payment record.":"Active payout allocation references a reversed or cancelled payment."});
+  } else if (a.paymentRefNumber !== source.referenceNumber) {
+   issues.push({id:"transporter-payout-reference:"+a.uid,severity:"error",documentType:"payment",documentUid:a.uid,documentNumber:source.referenceNumber,amount:money(a.allocatedAmount),message:"Payout allocation reference number does not match its parent transporter payment."});
   }
   if (!Number.isFinite(Number(a.allocatedAmount)) || Number(a.allocatedAmount) <= 0) {
    issues.push({id:"transporter-payout-amount:"+a.uid,severity:"error",documentType:"payment",documentUid:a.uid,documentNumber:a.paymentRefNumber,amount:money(a.allocatedAmount),message:"Active payout allocation must have a finite positive amount."});
@@ -189,6 +191,11 @@ export function reconcileCloudTransporterSettlements(input: { lorryHires: LorryH
   return "";
  };
  const referenceGroups = new Map<string,PaymentRecord[]>();
+ for(const event of input.paymentEvents??[]){
+  if(!payments.has(event.paymentUid)){
+   issues.push({id:"transporter-payment-event-orphan:"+event.uid,severity:"warning",documentType:"payment",documentUid:event.paymentUid,documentNumber:event.paymentRefNumber,message:"Payment event history references a payment record that is not present in the cloud workspace."});
+  }
+ }
  for(const payment of transporterPayments.filter(activePayment)){
   if(payment.mode!=="cash"&&!externalReference(payment)){
    issues.push({id:"transporter-payment-reference-missing:"+payment.uid,severity:"warning",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,amount:money(payment.amount),message:"Non-cash transporter payment is missing its bank, UPI or cheque reference."});
@@ -217,8 +224,14 @@ export function reconcileCloudTransporterSettlements(input: { lorryHires: LorryH
  }
  for(const payment of transporterPayments.filter(x=>!activePayment(x))){
   const events=eventsByPayment.get(payment.uid)??[];
-  const terminal=events.some(x=>x.eventType==="reversed"||x.eventType==="cancelled");
-  if(!terminal) issues.push({id:"transporter-payment-terminal-event-missing:"+payment.uid,severity:"warning",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,message:"Reversed or cancelled transporter payment has no matching terminal event in its history."});
+  const expectedTerminal=payment.status==="reversed"?"reversed":payment.status==="cancelled"?"cancelled":undefined;
+  const terminalEvents=events.filter(x=>x.eventType==="reversed"||x.eventType==="cancelled");
+  if(!terminalEvents.some(x=>x.eventType===expectedTerminal)){
+   issues.push({id:"transporter-payment-terminal-event-missing:"+payment.uid,severity:"warning",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,message:"Reversed or cancelled transporter payment has no matching terminal event in its history."});
+  }
+  if(terminalEvents.some(x=>x.eventType!==expectedTerminal)){
+   issues.push({id:"transporter-payment-terminal-event-mismatch:"+payment.uid,severity:"error",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,message:"Payment terminal event does not match the payment's current reversed or cancelled status."});
+  }
  }
 
  for (const payment of input.payments.filter(x=>x.partyType==="transporter"&&x.paymentType==="transporter_payment"&&activePayment(x))) {
