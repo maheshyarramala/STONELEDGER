@@ -317,7 +317,7 @@ describe("cloud invoice reconciliation", () => {
   });
 
   it("detects advance over-allocation, stale balances and active rows on terminal advances", () => {
-    const over = { uid: "adv-over", advanceNumber: "ADV-O", partyType: "supplier", partyUid: "sup-1", direction: "paid", originalAmount: 100, adjustedAmount: 150, availableBalance: 0, status: "fully_adjusted" } as AdvanceRecord;
+    const over = { uid: "adv-over", advanceNumber: "ADV-O", partyType: "supplier", partyUid: "sup-1", direction: "paid", originalAmount: 100, adjustedAmount: 140, availableBalance: 0, status: "fully_adjusted" } as AdvanceRecord;
     const terminal = { uid: "adv-terminal", advanceNumber: "ADV-T", partyType: "customer", partyUid: "cust-1", direction: "received", originalAmount: 100, adjustedAmount: 100, availableBalance: 0, status: "reversed" } as AdvanceRecord;
     const rows = [
       { uid: "aa-over-1", advanceUid: over.uid, advanceNumber: over.advanceNumber, partyType: "supplier", partyUid: "sup-1", targetType: "purchase_invoice", targetUid: "pi-1", allocatedAmount: 100, status: "active" },
