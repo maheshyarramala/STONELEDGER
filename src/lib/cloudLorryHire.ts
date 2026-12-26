@@ -84,7 +84,23 @@ export async function saveCloudLorryHire(input:SaveCloudLorryHireInput):Promise<
  return record;
 }
 
-export async function cancelCloudLorryHire(current:CloudLorryHire,reason:string):Promise<LorryHireRecord>{
+
+/** Remove only this voucher's cost contribution, preserving any other trip costs. */
+export function removeLorryHireTripCosts(trip: Trip, hire: LorryHireRecord): Trip {
+ const subtract = (current: number | undefined, amount: number) => roundCurrency(Math.max(0, (current ?? 0) - amount));
+ const hireCosts = roundCurrency(hire.agreedFreight + hire.loadingCharges + hire.unloadingCharges + hire.waitingCharges + hire.otherExpenses);
+ return {
+  ...trip,
+  freightAmount: subtract(trip.freightAmount, hire.agreedFreight),
+  loadingExpenses: subtract(trip.loadingExpenses, hire.loadingCharges),
+  unloadingExpenses: subtract(trip.unloadingExpenses, hire.unloadingCharges),
+  waitingCharges: subtract(trip.waitingCharges, hire.waitingCharges),
+  otherExpenses: subtract(trip.otherExpenses, hire.otherExpenses),
+  totalTripExpenses: subtract(trip.totalTripExpenses, hireCosts),
+  lorryHireUid: undefined,
+ };
+}
+\nexport async function cancelCloudLorryHire(current:CloudLorryHire,reason:string):Promise<LorryHireRecord>{
  const note=reason.trim();if(note.length<5)throw new Error("Enter a cancellation reason of at least 5 characters.");
  const [payments,advances,trips,relations]=await Promise.all([
   listAllCloudRecords<{targetType:string;targetUid:string;status:string}>("paymentAllocations"),
@@ -104,7 +120,7 @@ export async function cancelCloudLorryHire(current:CloudLorryHire,reason:string)
   const linked=relations.filter(x=>x.record.targetType==="lorry_hire"&&x.record.targetUid===current.uid);
   for(const rel of linked)ops.push({action:"delete",table:"documentRelations",uid:rel.uid,expectedRevision:rel.revision});
   const t=tripRow.record;
-  const cleared:Trip={...t,freightAmount:0,loadingExpenses:0,unloadingExpenses:0,waitingCharges:0,otherExpenses:0,totalTripExpenses:0,lorryHireUid:undefined,updatedAt:now};
+  const cleared:Trip={...removeLorryHireTripCosts(t,current.record),updatedAt:now};
   ops.push({action:"update",table:"trips",uid:tripRow.uid,record:cleared as Trip & Record<string,unknown>,expectedRevision:tripRow.revision});
   ops.push({action:"create",table:"auditLogs",uid:uid("audit"),record:{...audit(tripRow.uid,"update","Removed cancelled Lorry Hire Voucher "+current.record.voucherNumber+" from trip cost snapshot.")},expectedRevision:0});
  }
