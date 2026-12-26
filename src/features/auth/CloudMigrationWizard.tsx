@@ -72,7 +72,7 @@ export function CloudMigrationWizard(){
     sent+=chunk.length;setProgress(local.total?Math.round(sent/local.total*100):100);chunk=[];bytes=0;
    };
    for(const item of items){
-    const size=JSON.stringify(item).length;
+    const size=new TextEncoder().encode(JSON.stringify(item)).byteLength;
     if(size>850000)throw new Error("One record is too large for safe cloud migration. Create a separate encrypted backup and reduce large embedded attachments before retrying.");
     if(chunk.length>=40 || bytes+size>650000) await send();
     chunk.push(item);bytes+=size;
