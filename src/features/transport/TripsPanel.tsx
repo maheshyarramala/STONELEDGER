@@ -3,7 +3,7 @@ import { toast } from 'sonner';
 import { ArrowRightLeft, FileText, PackageCheck, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import type { BusinessProfile, Driver, PurchaseOrder, SalesOrder, TransactionModel, Trip, TripStatus, Transporter, Vehicle, Weighment } from '@/src/db/types';
 import { listAllCloudRecords } from '@/src/lib/cloudData';
-import { createCloudTrip, deleteCloudTrip, loadCloudTrips, transitionCloudTrip, type CloudTrip } from '@/src/lib/cloudTrips';
+import { createCloudTrip, deleteCloudTrip, loadCloudTrips, recordCloudTripDelivery, transitionCloudTrip, type CloudTrip } from '@/src/lib/cloudTrips';
 import { formatDateIN, formatINR, getTodayISO } from '@/src/lib/format';
 import { ALLOWED_TRIP_TRANSITIONS, TRIP_STATUS_LABELS } from '@/src/lib/transport';
 import { generateTripSheetPdf } from '@/src/lib/pdf/transportPdf';
@@ -38,6 +38,15 @@ export function TripsPanel() {
   const [statusTrip, setStatusTrip] = React.useState<Trip | null>(null);
   const [nextStatus, setNextStatus] = React.useState<TripStatus>('assigned');
   const [statusNote, setStatusNote] = React.useState('');
+  const [fulfillTrip, setFulfillTrip] = React.useState<Trip | null>(null);
+  const [deliveryDate, setDeliveryDate] = React.useState(getTodayISO());
+  const [deliveryQty, setDeliveryQty] = React.useState('');
+  const [deliveryShort, setDeliveryShort] = React.useState('0');
+  const [deliveryExcess, setDeliveryExcess] = React.useState('0');
+  const [deliveryOverride, setDeliveryOverride] = React.useState(false);
+  const [deliveryReason, setDeliveryReason] = React.useState('');
+  const [deliveryNotes, setDeliveryNotes] = React.useState('');
+  const [deliveryKey, setDeliveryKey] = React.useState('');
 
 
   const [previewOpen, setPreviewOpen] = React.useState(false);
@@ -172,6 +181,30 @@ export function TripsPanel() {
     }
   };
 
+  const openDelivery = (trip: Trip) => {
+    setFulfillTrip(trip);
+    setDeliveryDate(getTodayISO());
+    setDeliveryQty(String(Math.max(0, (trip.loadedQuantity ?? trip.loadingWeightMT ?? 0) - (trip.deliveredQuantity ?? 0))));
+    setDeliveryShort('0'); setDeliveryExcess('0'); setDeliveryOverride(false);
+    setDeliveryReason(''); setDeliveryNotes('');
+    setDeliveryKey(trip.uid + '::delivery::' + crypto.randomUUID());
+  };
+
+  const handleDelivery = async () => {
+    if (!fulfillTrip) return;
+    try {
+      const row = tripRows.find((item) => item.uid === fulfillTrip.uid);
+      if (!row) throw new Error('Trip revision unavailable. Refresh and retry.');
+      await recordCloudTripDelivery(row, {
+        eventDate: deliveryDate, deliveredQuantity: Number(deliveryQty) || 0,
+        shortQuantity: Number(deliveryShort) || 0, excessQuantity: Number(deliveryExcess) || 0,
+        overrideAuthorized: deliveryOverride, overrideReason: deliveryReason,
+        notes: deliveryNotes, idempotencyKey: deliveryKey,
+      });
+      toast.success('Trip delivery and linked order balances synchronized in one cloud transaction.');
+      setFulfillTrip(null); await refresh(true);
+    } catch (error) { toast.error(error instanceof Error ? error.message : 'Unable to record trip delivery.'); }
+  };
   const openPdf = async (t: Trip) => {
     try {
       const [profiles, weighments] = await Promise.all([
@@ -224,7 +257,7 @@ export function TripsPanel() {
         <div>
           <CardTitle>Trips ({filtered.length})</CardTitle>
           <CardDescription>
-            Cloud-backed trip management. Delivery reconciliation will return after its cloud fulfilment workflow is migrated.
+            Cloud-backed trips with atomic delivery reconciliation to linked purchase and sales orders.
           </CardDescription>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -325,7 +358,9 @@ export function TripsPanel() {
                           <ArrowRightLeft className="h-3.5 w-3.5" />
                         </Button>
                       )}
-                      <Button type="button" variant="ghost" size="sm" disabled title="Cloud delivery fulfilment is the next migration step">
+                      <Button type="button" variant="ghost" size="sm"
+                        disabled={t.status === 'cancelled' || t.status === 'delivered' || t.status === 'completed'}
+                        title="Record delivery and synchronize linked orders" onClick={() => openDelivery(t)}>
                         <PackageCheck className="h-3.5 w-3.5" />
                       </Button>
                       <Button type="button" variant="ghost" size="sm" onClick={() => void openPdf(t)}>
@@ -467,6 +502,27 @@ export function TripsPanel() {
         </DialogContent>
       </Dialog>
 
+      {/* Cloud Trip Delivery Dialog */}
+      <Dialog open={Boolean(fulfillTrip)} onOpenChange={(open) => { if (!open) setFulfillTrip(null); }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Record Trip Delivery — {fulfillTrip?.tripNumber}</DialogTitle>
+            <DialogDescription>Delivery, linked PO/SO quantities, fulfilment events and audit entries are saved together in one cloud transaction.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1"><Label>Delivery Date *</Label><Input type="date" required value={deliveryDate} onChange={(e) => setDeliveryDate(e.target.value)} /></div>
+            <div className="grid grid-cols-3 gap-2">
+              <div className="space-y-1"><Label>Delivered ({fulfillTrip?.unit ?? 'MT'})</Label><Input type="number" min="0" step="0.001" value={deliveryQty} onChange={(e) => setDeliveryQty(e.target.value)} /></div>
+              <div className="space-y-1"><Label>Short</Label><Input type="number" min="0" step="0.001" value={deliveryShort} onChange={(e) => setDeliveryShort(e.target.value)} /></div>
+              <div className="space-y-1"><Label>Excess</Label><Input type="number" min="0" step="0.001" value={deliveryExcess} onChange={(e) => setDeliveryExcess(e.target.value)} /></div>
+            </div>
+            <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={deliveryOverride} onChange={(e) => setDeliveryOverride(e.target.checked)} />Authorize over-delivery (requires reason)</label>
+            {deliveryOverride && <Input placeholder="Override reason (minimum 5 characters) *" value={deliveryReason} onChange={(e) => setDeliveryReason(e.target.value)} />}
+            <div className="space-y-1"><Label>Notes</Label><Textarea rows={2} value={deliveryNotes} onChange={(e) => setDeliveryNotes(e.target.value)} /></div>
+          </div>
+          <DialogFooter><Button type="button" variant="outline" onClick={() => setFulfillTrip(null)}>Cancel</Button><Button type="button" onClick={() => void handleDelivery()}>Confirm Delivery</Button></DialogFooter>
+        </DialogContent>
+      </Dialog>
       {/* Transition Status Dialog */}
       <Dialog open={Boolean(statusTrip)} onOpenChange={(o) => !o && setStatusTrip(null)}>
         <DialogContent className="max-w-md">
