@@ -181,3 +181,30 @@ export async function deleteCloudSalesDraft(current:CloudSalesInvoice):Promise<v
   for(const row of rels.filter(x=>x.record.targetUid===old.uid))ops.push({action:"delete",table:"documentRelations",uid:row.uid,expectedRevision:row.revision});
   await applyCloudBatch(ops);
 }
+
+export async function convertCloudProformaToTaxInvoiceDraft(
+  proformaUid:string,
+  invoiceDate:string=new Date().toISOString().slice(0,10),
+):Promise<{proforma:SalesInvoice;taxInvoiceDraft:SalesInvoice}>{
+ const [invoices,profiles,orders]=await Promise.all([listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<BusinessProfile>("businessProfiles"),listAllCloudRecords<SalesOrder>("salesOrders")]);
+ const source=invoices.find(x=>x.record.uid===proformaUid);if(!source)throw new Error("Proforma invoice was not found in the cloud.");
+ const proforma=source.record;if(proforma.documentKind!=="proforma_invoice")throw new Error("Only Proforma Invoices can be converted.");
+ if(proforma.status==="cancelled"||proforma.status==="converted"||proforma.convertedToInvoiceUid)throw new Error("This Proforma Invoice has already been cancelled or converted.");
+ if(proforma.salesOrderUid){
+  const order=orders.find(x=>x.record.uid===proforma.salesOrderUid)?.record;
+  if(order){const totals:Record<string,number>={};for(const row of invoices){const inv=row.record;if(inv.documentKind!=="tax_invoice"||inv.salesOrderUid!==order.uid||inv.status==="cancelled"||inv.status==="draft")continue;for(const line of inv.items){const key=line.sourceOrderLineId||line.productUid;totals[key]=roundWeight((totals[key]||0)+line.quantity);}}
+   for(const line of proforma.items){if(!line.sourceOrderLineId)continue;const orderLine=order.items.find(x=>x.id===line.sourceOrderLineId);if(!orderLine)continue;const remaining=Math.max(0,roundWeight(orderLine.quantity-(totals[orderLine.id]||0)));if(line.quantity-remaining>0.0005)throw new Error("Cannot convert "+proforma.invoiceNumber+": "+line.productName+" quantity exceeds remaining Sales Order quantity ("+remaining+").");}
+  }
+ }
+ const ps=profiles.map(x=>x.record),profile=ps.filter(x=>x.isActive).sort((a,b)=>(b.version??1)-(a.version??1))[0]??ps.sort((a,b)=>(b.version??1)-(a.version??1))[0];
+ const now=new Date().toISOString(),fy=getFinancialYear(invoiceDate),draftUid=uid("sinv");
+ const draft:SalesInvoice={...clone(proforma),id:undefined,uid:draftUid,createdAt:now,updatedAt:now,invoiceNumber:draftRef("TI"),financialYear:fy,invoiceDate,documentKind:"tax_invoice",sourceProformaUid:proforma.uid,sourceProformaNumber:proforma.invoiceNumber,convertedToInvoiceUid:undefined,convertedToInvoiceNumber:undefined,convertedAt:undefined,businessSnapshot:profile?businessSnapshot(profile):proforma.businessSnapshot,businessSnapshotId:undefined,receivedAmount:0,balanceDue:0,isImmutable:false,status:"draft",finalizedAt:undefined,items:proforma.items.map(item=>({...item,id:uid("li"),sourceProformaLineId:item.id}))};
+ const updatedProforma:SalesInvoice={...proforma,updatedAt:now,status:"converted",isImmutable:true,convertedToInvoiceUid:draft.uid,convertedToInvoiceNumber:draft.invoiceNumber,convertedAt:now};
+ const ev1=audit(updatedProforma,"update","Converted Proforma "+proforma.invoiceNumber+" to Draft Tax Invoice "+draft.invoiceNumber+"; original retained.");
+ const ev2=audit(draft,"create","Created Draft Tax Invoice "+draft.invoiceNumber+" from Proforma "+proforma.invoiceNumber+".");
+ const ops:CloudBatchOperation[]=[{action:"update",table:"salesInvoices",uid:proforma.uid,record:{...updatedProforma},expectedRevision:source.revision},{action:"create",table:"salesInvoices",uid:draft.uid,record:{...draft},expectedRevision:0},{action:"create",table:"auditLogs",uid:ev1.uid,record:{...ev1},expectedRevision:0},{action:"create",table:"auditLogs",uid:ev2.uid,record:{...ev2},expectedRevision:0}];
+ const rel1:DocumentRelation={uid:uid("rel"),sourceType:"proforma_invoice",sourceUid:proforma.uid,sourceNumber:proforma.invoiceNumber,targetType:"tax_invoice",targetUid:draft.uid,targetNumber:draft.invoiceNumber,relationType:"proforma_to_invoice",createdAt:now};
+ ops.push({action:"create",table:"documentRelations",uid:rel1.uid,record:{...rel1},expectedRevision:0});
+ if(draft.salesOrderUid&&draft.salesOrderNumber){const rel2:DocumentRelation={uid:uid("rel"),sourceType:"sales_order",sourceUid:draft.salesOrderUid,sourceNumber:draft.salesOrderNumber,targetType:"tax_invoice",targetUid:draft.uid,targetNumber:draft.invoiceNumber,relationType:"order_to_invoice",createdAt:now};ops.push({action:"create",table:"documentRelations",uid:rel2.uid,record:{...rel2},expectedRevision:0});}
+ await applyCloudBatch(ops);return {proforma:updatedProforma,taxInvoiceDraft:draft};
+}
