@@ -736,7 +736,7 @@ export function PurchaseInvoicesPanel({
               Cancel
             </Button>
             <Button type="button" onClick={() => void handleSave()} disabled={busy}>
-              {busy ? 'Saving...' : editingId ? 'Update Record' : 'Save Draft Record'}
+              {busy ? 'Saving...' : editingUid ? 'Update Record' : 'Save Draft Record'}
             </Button>
           </DialogFooter>
         </DialogContent>
