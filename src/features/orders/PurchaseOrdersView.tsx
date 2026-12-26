@@ -12,7 +12,6 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { createUid } from '@/src/db/database';
-import type { SavePurchaseOrderInput } from '@/src/db/orders';
 import { listAllCloudRecords, type CloudRecord } from '@/src/lib/cloudData';
 import {
   loadCloudPurchaseOrders, loadCloudOrderFulfillments, loadCloudOrderAudit,
