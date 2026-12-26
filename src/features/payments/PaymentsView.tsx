@@ -148,6 +148,25 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
   }, []);
   React.useEffect(() => { void refreshCloudData().catch(() => undefined); }, [refreshCloudData]);
 
+  // Refresh cloud-backed payment balances when this tab regains focus so another
+  // signed-in device's receipts, reversals and advance adjustments become visible.
+  const focusRefreshAt = React.useRef(0);
+  React.useEffect(() => {
+    const refreshWhenVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - focusRefreshAt.current < 3000) return;
+      focusRefreshAt.current = now;
+      void refreshCloudData().catch(() => undefined);
+    };
+    window.addEventListener('focus', refreshWhenVisible);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+    return () => {
+      window.removeEventListener('focus', refreshWhenVisible);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
+  }, [refreshCloudData]);
+
   const derivedPartyType: PaymentPartyType = React.useMemo(() => {
     if (
       paymentType === 'customer_receipt' ||
