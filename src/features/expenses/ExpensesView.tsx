@@ -109,7 +109,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
     if (!data) return [];
     return computeUnifiedExpenses({
       manualExpenses: data.expenses.map(x => x.record),
-      lorryHires: [],
+      lorryHires: data.lorryHires.map(x => x.record),
       trips: data.trips.map(x => x.record),
       categoryLabels,
       includeCancelled: true,

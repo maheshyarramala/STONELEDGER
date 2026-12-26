@@ -14,7 +14,7 @@ export interface SaveCloudExpenseInput {
 }
 export interface CloudExpenseWorkspace {
   expenses: CloudRecord<ExpenseRecord>[]; categories: CloudRecord<ExpenseCategoryRecord>[];
-  trips: CloudRecord<any>[]; purchaseOrders: CloudRecord<any>[]; salesOrders: CloudRecord<any>[];
+  trips: CloudRecord<any>[]; lorryHires: CloudRecord<any>[]; purchaseOrders: CloudRecord<any>[]; salesOrders: CloudRecord<any>[];
   transporters: CloudRecord<any>[]; businessProfiles: CloudRecord<BusinessProfile>[];
 }
 const uid = (prefix: string) => prefix + "_" + crypto.randomUUID().replace(/-/g, "");
@@ -40,13 +40,13 @@ async function allocateExpenseNumber(fy: string, rows: CloudRecord<DocumentSeque
 }
 
 export async function loadCloudExpenseWorkspace(): Promise<CloudExpenseWorkspace> {
-  const [expenses, categories, trips, purchaseOrders, salesOrders, transporters, businessProfiles] = await Promise.all([
+  const [expenses, categories, trips, lorryHires, purchaseOrders, salesOrders, transporters, businessProfiles] = await Promise.all([
     listAllCloudRecords<ExpenseRecord>("expenses"), listAllCloudRecords<ExpenseCategoryRecord>("expenseCategories"),
     listAllCloudRecords<any>("trips"), listAllCloudRecords<any>("purchaseOrders"),
     listAllCloudRecords<any>("salesOrders"), listAllCloudRecords<any>("transporters"),
     listAllCloudRecords<BusinessProfile>("businessProfiles"),
   ]);
-  return { expenses, categories, trips, purchaseOrders, salesOrders, transporters, businessProfiles };
+  return { expenses, categories, trips, lorryHires, purchaseOrders, salesOrders, transporters, businessProfiles };
 }
 
 export async function ensureCloudExpenseCategories(existing: CloudRecord<ExpenseCategoryRecord>[]) {
