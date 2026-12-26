@@ -4,7 +4,7 @@ import { FileText, Plus } from 'lucide-react';
 import type { FreightCalculationMethod, LorryHireRecord, Trip, Transporter, Vehicle, Driver } from '@/src/db/types';
 import { formatDateIN, formatINR, getTodayISO } from '@/src/lib/format';
 import { calculateFreightBreakdown } from '@/src/lib/transport';
-import { loadCloudLorryHires, saveCloudLorryHire } from '@/src/lib/cloudLorryHire';
+import { loadCloudLorryHires, saveCloudLorryHire, cancelCloudLorryHire, type CloudLorryHire } from '@/src/lib/cloudLorryHire';
 import { listAllCloudRecords } from '@/src/lib/cloudData';
 import { loadCloudBusinessProfile } from '@/src/lib/cloudBusinessProfile';
 import { generateLorryHireVoucherPdf } from '@/src/lib/pdf/transportPdf';
@@ -64,7 +64,7 @@ export function LorryHirePanel() {
   const [gstRate, setGstRate] = React.useState('');
   const [notes, setNotes] = React.useState('');
 
-  const [vouchers, setVouchers] = React.useState<LorryHireRecord[]>([]);
+  const [vouchers, setVouchers] = React.useState<CloudLorryHire[]>([]);
   const [trips, setTrips] = React.useState<Trip[]>([]);
   const [transporters, setTransporters] = React.useState<Transporter[]>([]);
   const [vehicles, setVehicles] = React.useState<Vehicle[]>([]);
@@ -77,7 +77,7 @@ export function LorryHirePanel() {
         loadCloudLorryHires(), listAllCloudRecords<Trip>('trips'), listAllCloudRecords<Transporter>('transporters'),
         listAllCloudRecords<Vehicle>('vehicles'), listAllCloudRecords<Driver>('drivers'),
       ]);
-      setVouchers(hireRows.map((row) => row.record));
+      setVouchers(hireRows);
       setTrips(tripRows.map((row) => row.record));
       setTransporters(transporterRows.map((row) => row.record));
       setVehicles(vehicleRows.map((row) => row.record));
@@ -189,6 +189,13 @@ export function LorryHirePanel() {
     }
   };
 
+  const handleCancel = async (row: CloudLorryHire) => {
+    const reason = window.prompt('Enter cancellation reason (minimum 5 characters):');
+    if (reason === null) return;
+    try { await cancelCloudLorryHire(row, reason); toast.success('Lorry Hire voucher cancelled.'); await refresh(); }
+    catch (err) { toast.error(err instanceof Error ? err.message : 'Unable to cancel voucher.'); }
+  };
+
   const openPdf = async (lh: LorryHireRecord) => {
     try {
       const fy = lh.financialYear;
@@ -241,8 +248,8 @@ export function LorryHirePanel() {
             ) : (
               vouchers
                 .slice()
-                .sort((a, b) => b.hireDate.localeCompare(a.hireDate))
-                .map((lh) => (
+                .sort((a, b) => b.record.hireDate.localeCompare(a.record.hireDate))
+                .map((row) => { const lh = row.record; return (
                   <TableRow key={lh.uid}>
                     <TableCell className="pl-5 font-mono text-xs font-semibold text-navy-900">
                       {lh.voucherNumber}
@@ -265,13 +272,15 @@ export function LorryHirePanel() {
                       {formatINR(lh.balancePayable)}
                     </TableCell>
                     <TableCell className="pr-5 text-right">
-                      <Button type="button" variant="ghost" size="sm" onClick={() => void openPdf(lh)}>
-                        <FileText className="h-3.5 w-3.5" />
-                        Voucher PDF
-                      </Button>
+                      <div className="flex justify-end gap-1">
+                        <Button type="button" variant="ghost" size="sm" onClick={() => void openPdf(lh)}>
+                          <FileText className="h-3.5 w-3.5" /> Voucher PDF
+                        </Button>
+                        {lh.status !== 'cancelled' && <Button type="button" variant="ghost" size="sm" onClick={() => void handleCancel(row)}>Cancel</Button>}
+                      </div>
                     </TableCell>
                   </TableRow>
-                ))
+                ); })
             )}
           </TableBody>
         </Table>
