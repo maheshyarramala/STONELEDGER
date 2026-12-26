@@ -557,7 +557,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     for (const a of transporterStatement.advances) rows.push([a.advanceDate,'Transport Advance',a.advanceNumber,`Original ${a.originalAmount}; adjusted ${a.adjustedAmount}; available ${a.availableBalance}`,String(a.originalAmount),a.status]);
     for (const a of transporterStatement.adjustments) rows.push([a.allocationDate,'Advance Adjustment',a.advanceNumber,`Against ${a.targetNumber}`,String(a.allocatedAmount),a.status]);
     for (const o of transporterStatement.openingBalances) rows.push([o.effectiveDate,'Opening Balance',o.financialYear,`${o.sourceDescription} · ${o.balanceType.toUpperCase()}`,String(o.amount),o.status]);
-    const csv = rows.map((row) => row.map((v) => `"${String(v).replace(/"/g,'""')}"`).join(',')).join('\\r\\n');
+    const csv = rows.map((row) => row.map((v) => `"${String(v).replace(/"/g,'""')}"`).join(',')).join('\r\n');
     const url = URL.createObjectURL(new Blob([csv], {type:'text/csv;charset=utf-8'}));
     const link = document.createElement('a'); link.href=url; link.download=`transporter_statement_${statementTransporterUid}_${getTodayISO()}.csv`; link.click(); URL.revokeObjectURL(url);
   };
