@@ -180,4 +180,39 @@ describe("cloud invoice reconciliation", () => {
     expect(issues.some(x=>x.id==="transporter-advance-source:aa-missing-source")).toBe(true);
     expect(issues.some(x=>x.id==="transporter-advance-amount:aa-invalid-amount")).toBe(true);
   });
+
+  it("flags duplicate active payout and advance allocations for the same voucher", () => {
+    const hire = {uid:"lh-dup",voucherNumber:"LHV-DUP",status:"confirmed",transporterUid:"tr-1",grandTotalPayable:1000,advancePaid:200,balancePayable:300} as any;
+    const payout = {uid:"pay-dup",referenceNumber:"TPV-DUP",status:"posted",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-1",amount:500} as PaymentRecord;
+    const advance = {uid:"adv-dup",advanceNumber:"ADV-DUP",status:"partially_adjusted",partyType:"transporter",direction:"paid",partyUid:"tr-1",originalAmount:300,adjustedAmount:200,availableBalance:100} as AdvanceRecord;
+    const paymentAllocations = ["pa-dup-1","pa-dup-2"].map(uid=>({uid,paymentUid:"pay-dup",paymentRefNumber:"TPV-DUP",targetType:"lorry_hire",targetUid:hire.uid,partyType:"transporter",partyUid:"tr-1",allocatedAmount:250,status:"active"} as any));
+    const advanceAllocations = ["aa-dup-1","aa-dup-2"].map(uid=>({uid,advanceUid:"adv-dup",advanceNumber:"ADV-DUP",targetType:"lorry_hire",targetUid:hire.uid,partyType:"transporter",partyUid:"tr-1",allocatedAmount:100,status:"active"} as any));
+    const issues = reconcileCloudTransporterSettlements({lorryHires:[hire],payments:[payout],paymentAllocations,advances:[advance],advanceAllocations});
+    expect(issues.some(x=>x.id==="transporter-duplicate-allocation:payout:pay-dup:lh-dup")).toBe(true);
+    expect(issues.some(x=>x.id==="transporter-duplicate-allocation:advance:adv-dup:lh-dup")).toBe(true);
+  });
+
+  it("requires transporter payout allocations to reconcile exactly to the payment amount", () => {
+    const over = {uid:"pay-over",referenceNumber:"TPV-OVER",status:"posted",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-1",amount:400} as PaymentRecord;
+    const under = {uid:"pay-under",referenceNumber:"TPV-UNDER",status:"posted",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-1",amount:500} as PaymentRecord;
+    const rows = [
+      {uid:"pa-over",paymentUid:over.uid,paymentRefNumber:over.referenceNumber,targetType:"lorry_hire",targetUid:"lh-over",partyType:"transporter",partyUid:"tr-1",allocatedAmount:450,status:"active"},
+      {uid:"pa-under",paymentUid:under.uid,paymentRefNumber:under.referenceNumber,targetType:"lorry_hire",targetUid:"lh-under",partyType:"transporter",partyUid:"tr-1",allocatedAmount:450,status:"active"},
+    ] as any[];
+    const issues = reconcileCloudTransporterSettlements({lorryHires:[],payments:[over,under],paymentAllocations:rows,advances:[],advanceAllocations:[]});
+    expect(issues.some(x=>x.id==="transporter-payment-overallocated:pay-over"&&x.amount===50)).toBe(true);
+    expect(issues.some(x=>x.id==="transporter-payment-underallocated:pay-under"&&x.amount===50)).toBe(true);
+  });
+
+  it("ignores reversed duplicate allocations when checking duplicate settlement links", () => {
+    const payment = {uid:"pay-reversed-duplicate",referenceNumber:"TPV-RD",status:"posted",partyType:"transporter",paymentType:"transporter_payment",partyUid:"tr-1",amount:300} as PaymentRecord;
+    const rows = [
+      {uid:"pa-active",paymentUid:payment.uid,paymentRefNumber:payment.referenceNumber,targetType:"lorry_hire",targetUid:"lh-rd",partyType:"transporter",partyUid:"tr-1",allocatedAmount:300,status:"active"},
+      {uid:"pa-reversed",paymentUid:payment.uid,paymentRefNumber:payment.referenceNumber,targetType:"lorry_hire",targetUid:"lh-rd",partyType:"transporter",partyUid:"tr-1",allocatedAmount:100,status:"reversed"},
+    ] as any[];
+    const issues = reconcileCloudTransporterSettlements({lorryHires:[],payments:[payment],paymentAllocations:rows,advances:[],advanceAllocations:[]});
+    expect(issues.some(x=>x.id.startsWith("transporter-duplicate-allocation:"))).toBe(false);
+    expect(issues.some(x=>x.id==="transporter-payment-overallocated:"+payment.uid)).toBe(false);
+    expect(issues.some(x=>x.id==="transporter-payment-underallocated:"+payment.uid)).toBe(false);
+  });
 });
