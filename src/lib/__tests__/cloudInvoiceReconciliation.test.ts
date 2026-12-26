@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { reconcileCloudInvoices, reconcileCloudTransporterSettlements } from "../cloudInvoiceReconciliation";
-import type { PaymentRecord, PaymentEventRecord, PurchaseInvoice, SalesInvoice, AdvanceRecord, AdvanceAllocationRecord } from "@/src/db/types";
+import type { PaymentRecord, PaymentEventRecord, PaymentAllocationRecord, PurchaseInvoice, SalesInvoice, AdvanceRecord, AdvanceAllocationRecord } from "@/src/db/types";
 
 const sales = (overrides: Partial<SalesInvoice> = {}) => ({
   uid: "si-1", invoiceNumber: "SI-001", documentKind: "tax_invoice", status: "finalized",
