@@ -1,15 +1,6 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
 import { Download, FileText, Plus, Receipt, RotateCcw } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
-import {
-  cancelExpense,
-  ensureDefaultExpenseCategories,
-  saveCustomExpenseCategory,
-  saveExpense,
-} from '@/src/db/finance';
 import {
   computeUnifiedExpenses,
   EXPENSE_CATEGORY_LABELS,
@@ -19,12 +10,9 @@ import {
 import { downloadCsv } from '@/src/lib/finance/csv';
 import { generateExpenseVoucherPdf } from '@/src/lib/pdf/financePdf';
 import { formatDateIN, formatINR, getTodayISO, roundCurrency } from '@/src/lib/format';
-import type {
-  AppSettings,
-  BusinessProfile,
-  ExpenseGstTreatment,
-  PaymentMode,
-} from '@/src/db/types';
+import type { AppSettings, BusinessProfile, ExpenseGstTreatment, ExpenseRecord, PaymentMode } from '@/src/db/types';
+import type { CloudRecord } from '@/src/lib/cloudData';
+import { cancelCloudExpense, ensureCloudExpenseCategories, loadCloudExpenseWorkspace, saveCloudExpense, saveCloudExpenseCategory, type CloudExpenseWorkspace } from '@/src/lib/cloudExpenses';
 import { OrderDocumentPreviewModal } from '@/src/components/shared/OrderDocumentPreviewModal';
 import { Button } from '@/src/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/src/components/ui/card';
@@ -62,7 +50,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
 
   // Add/Edit Expense Modal
   const [modalOpen, setModalOpen] = React.useState(false);
-  const [editingId, setEditingId] = React.useState<number | undefined>(undefined);
+  const [editingRecord, setEditingRecord] = React.useState<CloudRecord<ExpenseRecord> | null>(null);
   const [expenseDate, setExpenseDate] = React.useState(getTodayISO());
   const [category, setCategory] = React.useState('loading');
   const [description, setDescription] = React.useState('');
@@ -83,7 +71,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
   const [newCatTransport, setNewCatTransport] = React.useState(false);
 
   // Cancel Modal
-  const [cancelTarget, setCancelTarget] = React.useState<{ id: number; number: string } | null>(null);
+  const [cancelTarget, setCancelTarget] = React.useState<{ uid: string; number: string } | null>(null);
   const [cancelReason, setCancelReason] = React.useState('');
 
   // PDF preview
@@ -92,43 +80,37 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
   const [previewFile, setPreviewFile] = React.useState('');
   const [previewBytes, setPreviewBytes] = React.useState<Uint8Array | null>(null);
 
-  React.useEffect(() => {
-    void ensureDefaultExpenseCategories(db);
+  const [data, setData] = React.useState<CloudExpenseWorkspace | null>(null);
+  const [loading, setLoading] = React.useState(true);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const refresh = React.useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      let workspace = await loadCloudExpenseWorkspace();
+      await ensureCloudExpenseCategories(workspace.categories);
+      workspace = await loadCloudExpenseWorkspace();
+      setData(workspace);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Unable to load cloud expenses.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
-
-  const data = useLiveQuery(async () => {
-    const [biz, manualExpenses, lorryHires, trips, categories, purchaseOrders, salesOrders] = await Promise.all([
-      getActiveBusinessProfile(db),
-      db.expenses.toArray(),
-      db.lorryHires.toArray(),
-      db.trips.toArray(),
-      db.expenseCategories.toArray(),
-      db.purchaseOrders.toArray(),
-      db.salesOrders.toArray(),
-    ]);
-    return {
-      biz: biz as BusinessProfile | undefined,
-      manualExpenses,
-      lorryHires,
-      trips,
-      categories,
-      purchaseOrders,
-      salesOrders,
-    };
-  }, []);
+  React.useEffect(() => { void refresh(); }, [refresh]);
 
   const categoryLabels = React.useMemo(() => {
     const map: Record<string, string> = { ...EXPENSE_CATEGORY_LABELS };
-    for (const c of data?.categories ?? []) map[c.slug] = c.label;
+    for (const c of data?.categories ?? []) map[c.record.slug] = c.record.label;
     return map;
   }, [data?.categories]);
 
   const unifiedRows = React.useMemo<UnifiedExpenseRow[]>(() => {
     if (!data) return [];
     return computeUnifiedExpenses({
-      manualExpenses: data.manualExpenses,
-      lorryHires: data.lorryHires,
-      trips: data.trips,
+      manualExpenses: data.expenses.map(x => x.record),
+      lorryHires: [],
+      trips: data.trips.map(x => x.record),
       categoryLabels,
       includeCancelled: true,
     });
@@ -165,7 +147,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
   const computedTotal = roundCurrency(beforeGstNum + computedGst);
 
   const openAdd = () => {
-    setEditingId(undefined);
+    setEditingRecord(null);
     setExpenseDate(getTodayISO());
     setCategory('loading');
     setDescription('');
@@ -186,7 +168,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
   const openEdit = (row: UnifiedExpenseRow) => {
     if (!row.rawExpense) return;
     const e = row.rawExpense;
-    setEditingId(e.id);
+    setEditingRecord(data?.expenses.find(x => x.uid === e.uid) ?? null);
     setExpenseDate(e.expenseDate);
     setCategory(e.category);
     setDescription(e.description ?? '');
@@ -208,8 +190,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
     e.preventDefault();
     try {
       const paidVal = paidAmount.trim() === '' ? computedTotal : parseFloat(paidAmount);
-      await saveExpense({
-        id: editingId,
+      await saveCloudExpense({
         expenseDate,
         category,
         categoryLabel: categoryLabels[category] ?? category,
@@ -226,9 +207,10 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
         linkedPurchaseOrderUid: linkedPoUid || undefined,
         linkedSalesOrderUid: linkedSoUid || undefined,
         notes,
-      });
-      toast.success(editingId ? 'Expense updated.' : 'Expense recorded.');
+      }, editingRecord);
+      toast.success(editingRecord ? 'Expense updated.' : 'Expense recorded.');
       setModalOpen(false);
+      await refresh();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save expense.');
     }
@@ -237,7 +219,8 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
   const handleAddCategory = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await saveCustomExpenseCategory(newCatLabel, newCatTransport);
+      await saveCloudExpenseCategory(newCatLabel, newCatTransport);
+      await refresh();
       toast.success(`Added category "${newCatLabel.trim()}".`);
       setNewCatLabel('');
       setNewCatTransport(false);
@@ -249,7 +232,10 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
   const handleConfirmCancel = async () => {
     if (!cancelTarget) return;
     try {
-      await cancelExpense(cancelTarget.id, cancelReason);
+      const current = data?.expenses.find(x => x.uid === cancelTarget.uid);
+      if (!current) throw new Error('Expense changed or was removed. Refresh and try again.');
+      await cancelCloudExpense(current, cancelReason);
+      await refresh();
       toast.success(`Cancelled ${cancelTarget.number}.`);
       setCancelTarget(null);
       setCancelReason('');
@@ -285,7 +271,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
       return;
     }
     try {
-      const bytes = await generateExpenseVoucherPdf(row.rawExpense, data?.biz);
+      const bytes = await generateExpenseVoucherPdf(row.rawExpense, data?.businessProfiles[0]?.record as BusinessProfile | undefined);
       setPreviewTitle(`Expense Voucher — ${row.expenseNumber}`);
       setPreviewFile(`${row.expenseNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
       setPreviewBytes(bytes);
@@ -349,6 +335,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
         </TabsList>
 
         <TabsContent value="expenses" className="mt-4 space-y-3">
+          <div className="flex items-center justify-between text-sm">{loading ? <span className="text-muted-foreground">Loading cloud expenses…</span> : loadError ? <span className="text-destructive">{loadError}</span> : <span className="text-muted-foreground">Live cloud data · {data?.expenses.length ?? 0} manual expense records</span>}<Button type="button" variant="outline" size="sm" onClick={() => void refresh()}>Refresh</Button></div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
             <Input
               type="search"
@@ -389,7 +376,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {filtered.length === 0 ? (
+                  {loading ? <TableRow><TableCell colSpan={10} className="py-10 text-center">Loading cloud records…</TableCell></TableRow> : loadError ? <TableRow><TableCell colSpan={10} className="py-10 text-center text-destructive">Cloud data unavailable. Use Refresh to retry.</TableCell></TableRow> : filtered.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={10} className="py-10 text-center text-sm text-muted-foreground">
                         No expenses recorded yet.
@@ -427,7 +414,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
                                       size="sm"
                                       onClick={() => {
                                         setCancelReason('');
-                                        setCancelTarget({ id: r.rawExpense!.id!, number: r.expenseNumber });
+                                        setCancelTarget({ uid: r.uid, number: r.expenseNumber });
                                       }}
                                     >
                                       <RotateCcw className="h-3.5 w-3.5" />
@@ -463,7 +450,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {(data?.categories ?? []).map((c) => (
+                  {(data?.categories ?? []).map(({ record: c }) => (
                     <TableRow key={c.uid}>
                       <TableCell className="pl-5 font-medium text-sm">{c.label}</TableCell>
                       <TableCell className="text-xs text-muted-foreground">{c.isTransportCategory ? 'Transport / Freight' : 'Operating'}</TableCell>
@@ -500,7 +487,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>
         <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>{editingId ? 'Edit Expense' : 'Record Expense'}</DialogTitle>
+            <DialogTitle>{editingRecord ? 'Edit Expense' : 'Record Expense'}</DialogTitle>
             <DialogDescription>
               Duplicate vendor references and duplicate lorry freight against an already-vouchered trip are blocked automatically.
             </DialogDescription>
@@ -596,7 +583,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
                 <Label>Link Trip (Optional)</Label>
                 <SelectNative value={linkedTripUid} onChange={(e) => setLinkedTripUid(e.target.value)}>
                   <option value="">None</option>
-                  {(data?.trips ?? []).map((t) => (
+                  {(data?.trips ?? []).map(({ record: t }) => (
                     <option key={t.uid} value={t.uid}>{t.tripNumber} ({t.vehicleNumberSnapshot})</option>
                   ))}
                 </SelectNative>
@@ -605,7 +592,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
                 <Label>Link PO (Optional)</Label>
                 <SelectNative value={linkedPoUid} onChange={(e) => setLinkedPoUid(e.target.value)}>
                   <option value="">None</option>
-                  {(data?.purchaseOrders ?? []).map((po) => (
+                  {(data?.purchaseOrders ?? []).map(({ record: po }) => (
                     <option key={po.uid} value={po.uid}>{po.orderNumber}</option>
                   ))}
                 </SelectNative>
@@ -614,7 +601,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
                 <Label>Link SO (Optional)</Label>
                 <SelectNative value={linkedSoUid} onChange={(e) => setLinkedSoUid(e.target.value)}>
                   <option value="">None</option>
-                  {(data?.salesOrders ?? []).map((so) => (
+                  {(data?.salesOrders ?? []).map(({ record: so }) => (
                     <option key={so.uid} value={so.uid}>{so.orderNumber}</option>
                   ))}
                 </SelectNative>
@@ -628,7 +615,7 @@ export function ExpensesView({ settings }: ExpensesViewProps) {
 
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setModalOpen(false)}>Cancel</Button>
-              <Button type="submit">{editingId ? 'Save Changes' : 'Save Expense'}</Button>
+              <Button type="submit">{editingRecord ? 'Save Changes' : 'Save Expense'}</Button>
             </DialogFooter>
           </form>
         </DialogContent>
