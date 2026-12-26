@@ -76,15 +76,16 @@ function targetUpdate(type:TargetType,row:CloudRecord<Target>,amount:number,now:
  return {...r,paidAmount:paid,balanceDue:balance,paymentStatus:balance<=.01&&r.amount>0?"paid":paid>.01?"partial":"unpaid",updatedAt:now};
 }
 export async function loadCloudPaymentWorkspace(){
- const [profiles,payments,receipts,advances,advanceAllocations,openingBalances,customers,suppliers,transporters,salesInvoices,purchaseInvoices,lorryHires,expenses]=await Promise.all([
+ const [profiles,payments,receipts,advances,advanceAllocations,openingBalances,customers,suppliers,transporters,salesInvoices,purchaseInvoices,lorryHires,expenses,paymentEvents]=await Promise.all([
   listAllCloudRecords<BusinessProfile>("businessProfiles"),listAllCloudRecords<PaymentRecord>("payments"),listAllCloudRecords<ReceiptRecord>("receipts"),
   listAllCloudRecords<AdvanceRecord>("advances"),listAllCloudRecords<any>("advanceAllocations"),listAllCloudRecords<any>("openingBalances"),
   listAllCloudRecords<Customer>("customers"),listAllCloudRecords<Supplier>("suppliers"),listAllCloudRecords<Transporter>("transporters"),
-  listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices"),listAllCloudRecords<LorryHireRecord>("lorryHires"),listAllCloudRecords<ExpenseRecord>("expenses")
+  listAllCloudRecords<SalesInvoice>("salesInvoices"),listAllCloudRecords<PurchaseInvoice>("purchaseInvoices"),listAllCloudRecords<LorryHireRecord>("lorryHires"),listAllCloudRecords<ExpenseRecord>("expenses"),
+  listAllCloudRecords<PaymentEventRecord>("paymentEvents")
  ]);
  const records=(rows:any[],field:string)=>rows.sort((a,b)=>String(b.record[field]??"").localeCompare(String(a.record[field]??""))).map(x=>x.record);
  return {biz:profiles.map(x=>x.record).filter(x=>x.isActive).sort((a,b)=>(b.version??1)-(a.version??1))[0],
-  payments:records(payments,"paymentDate"),receipts:records(receipts,"receiptDate"),advances:records(advances,"advanceDate"),
+  payments:records(payments,"paymentDate"),paymentEvents:records(paymentEvents,"createdAt"),receipts:records(receipts,"receiptDate"),advances:records(advances,"advanceDate"),
   advanceAllocations:advanceAllocations.map(x=>x.record),openingBalances:records(openingBalances,"effectiveDate"),
   customers:customers.map(x=>x.record),suppliers:suppliers.map(x=>x.record),transporters:transporters.map(x=>x.record),
   salesInvoices:salesInvoices.map(x=>x.record),purchaseInvoices:purchaseInvoices.map(x=>x.record),lorryHires:lorryHires.map(x=>x.record),expenses:expenses.map(x=>x.record)};
