@@ -211,7 +211,13 @@ export function LorryHirePanel() {
         freightGstRatePercent: gstApplicable && gstRate.trim() !== '' ? Number(gstRate) : null,
         notes,
       });
-      toast.success('Lorry hire voucher created in the cloud.');
+      if (editing) {
+        await updateCloudLorryHire(editing, payload);
+        toast.success('Lorry Hire voucher updated in the cloud.');
+      } else {
+        await saveCloudLorryHire(payload);
+        toast.success('Lorry hire voucher created in the cloud.');
+      }
       setModalOpen(false);
       await refresh();
     } catch (err) {
