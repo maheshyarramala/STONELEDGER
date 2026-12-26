@@ -580,6 +580,24 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
       const total = roundCurrency(hire.grandTotalPayable ?? hire.totalPayableBeforeTax);
       return { hire, payoutAllocated, advanceApplied, calculatedOutstanding: roundCurrency(Math.max(0, total - payoutAllocated - advanceApplied)) };
     });
+    const allTransporterAdvances = data.advances.filter((a) => a.partyType === 'transporter' && a.partyUid === uid && inFY(a.financialYear));
+    const paymentByUid = new Map(allTransporterPayments.map((p) => [p.uid, p]));
+    const advanceByUid = new Map(allTransporterAdvances.map((a) => [a.uid, a]));
+    const selectedHireUids = new Set(hires.filter((h) => inRange(h.hireDate)).map((h) => h.uid));
+    const allocationTrace = [
+      ...(data.paymentAllocations ?? [])
+        .filter((a) => a.targetType === 'lorry_hire' && selectedHireUids.has(a.targetUid) && paymentByUid.has(a.paymentUid))
+        .map((a) => {
+          const payment = paymentByUid.get(a.paymentUid)!;
+          return { date: a.allocationDate || payment.paymentDate, voucher: a.targetNumber, kind: 'Payout', reference: payment.referenceNumber || a.paymentRefNumber, amount: Number(a.allocatedAmount || 0), allocationStatus: a.status, sourceStatus: payment.status, reason: a.reversalReason || '' };
+        }),
+      ...adjustments
+        .filter((a) => selectedHireUids.has(a.targetUid) && advanceByUid.has(a.advanceUid))
+        .map((a) => {
+          const advance = advanceByUid.get(a.advanceUid)!;
+          return { date: a.allocationDate, voucher: a.targetNumber, kind: 'Advance', reference: advance.advanceNumber || a.advanceNumber, amount: Number(a.allocatedAmount || 0), allocationStatus: a.status, sourceStatus: advance.status, reason: a.reversalReason || '' };
+        }),
+    ].sort((a,b) => a.date.localeCompare(b.date) || a.voucher.localeCompare(b.voucher) || a.kind.localeCompare(b.kind));
     const openingBalances = data.openingBalances.filter((o) => o.accountType === 'transporter' && o.partyUid === uid && o.status === 'active' && inFY(o.financialYear)).sort((a,b) => a.effectiveDate.localeCompare(b.effectiveDate));
     const paymentUids = new Set(allTransporterPayments.map((p) => p.uid));
     const paymentEvents = (data.paymentEvents ?? []).filter((event) => paymentUids.has(event.paymentUid) && inRange(event.createdAt.slice(0,10))).sort((a,b) => a.createdAt.localeCompare(b.createdAt));
@@ -598,7 +616,7 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
     const filteredEntries=entries.filter(e=>inRange(e.date));
     const openingBalance=entries.filter(e=>statementFrom&&e.date<statementFrom).reduce((v,e)=>v+e.debit-e.credit,0);
     const closingBalance=filteredEntries.length?filteredEntries[filteredEntries.length-1].runningBalance:openingBalance;
-    return {hires:hires.filter(h=>inRange(h.hireDate)),voucherSettlements:voucherSettlements.filter(x=>inRange(x.hire.hireDate)),payments:payments.filter(p=>inRange(p.paymentDate)),paymentEvents,advances:advances.filter(a=>inRange(a.advanceDate)),adjustments:adjustments.filter(a=>inRange(a.allocationDate)),openingBalances:openingBalances.filter(o=>inRange(o.effectiveDate)),entries:filteredEntries,openingBalance:roundCurrency(openingBalance),closingBalance:roundCurrency(closingBalance),allEntries};
+    return {hires:hires.filter(h=>inRange(h.hireDate)),voucherSettlements:voucherSettlements.filter(x=>inRange(x.hire.hireDate)),allocationTrace,payments:payments.filter(p=>inRange(p.paymentDate)),paymentEvents,advances:advances.filter(a=>inRange(a.advanceDate)),adjustments:adjustments.filter(a=>inRange(a.allocationDate)),openingBalances:openingBalances.filter(o=>inRange(o.effectiveDate)),entries:filteredEntries,openingBalance:roundCurrency(openingBalance),closingBalance:roundCurrency(closingBalance),allEntries};
   }, [data, statementTransporterUid, statementFrom, statementTo, statementFY]);
   const exportTransporterStatement = () => {
     if (!statementTransporter || !transporterStatement) return;
@@ -1549,6 +1567,14 @@ export function PaymentsView({ settings }: PaymentsViewProps) {
               {transporterStatement.voucherSettlements.length===0 && <TableRow><TableCell colSpan={8} className="text-center text-sm text-muted-foreground">No Lorry Hire vouchers.</TableCell></TableRow>}
             </TableBody></Table></div>
             <p className="text-xs text-muted-foreground">Payouts and advance adjustments are calculated from active cloud allocation records for the selected financial year. Calculated Due is compared with the voucher's stored balance; use the reconciliation report to investigate differences.</p>
+            <div className="space-y-2">
+              <h3 className="text-sm font-semibold">Allocation Trace ({transporterStatement.allocationTrace.length} records)</h3>
+              <p className="text-xs text-muted-foreground">Every payout and advance allocation linked to the vouchers above is listed, including reversed allocations. Source status and reversal reason help trace differences. Date filters select vouchers by hire date; linked allocation dates are shown without excluding later settlements.</p>
+              <div className="max-h-64 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Allocation Date</TableHead><TableHead>Voucher</TableHead><TableHead>Type / Reference</TableHead><TableHead>Allocation Status</TableHead><TableHead>Source Status</TableHead><TableHead className="text-right">Amount</TableHead><TableHead>Reversal Reason</TableHead></TableRow></TableHeader><TableBody>
+                {transporterStatement.allocationTrace.map((item,index)=><TableRow key={item.kind+'-'+item.voucher+'-'+item.reference+'-'+item.date+'-'+index}><TableCell className="whitespace-nowrap text-xs">{formatDateIN(item.date)}</TableCell><TableCell className="font-mono text-xs">{item.voucher}</TableCell><TableCell className="text-xs">{item.kind}<div className="font-mono text-muted-foreground">{item.reference}</div></TableCell><TableCell className="text-xs">{item.allocationStatus}</TableCell><TableCell className="text-xs">{item.sourceStatus}</TableCell><TableCell className="text-right font-mono text-xs">{formatINR(item.amount)}</TableCell><TableCell className="max-w-48 text-xs">{item.reason || '—'}</TableCell></TableRow>)}
+                {transporterStatement.allocationTrace.length===0 && <TableRow><TableCell colSpan={7} className="text-center text-xs text-muted-foreground">No payout or advance allocation records for these vouchers.</TableCell></TableRow>}
+              </TableBody></Table></div>
+            </div>
             <div className="grid gap-4 md:grid-cols-2">
               <div className="space-y-2"><h3 className="font-semibold text-sm">Payout History ({transporterStatement.payments.length})</h3><div className="max-h-44 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Date / Voucher</TableHead><TableHead className="text-right">Amount</TableHead></TableRow></TableHeader><TableBody>{transporterStatement.payments.map(p=><TableRow key={p.uid}><TableCell className="text-xs">{formatDateIN(p.paymentDate)}<div className="font-mono">{p.referenceNumber}</div></TableCell><TableCell className="text-right font-mono text-xs">{formatINR(p.amount)}</TableCell></TableRow>)}{transporterStatement.payments.length===0 && <TableRow><TableCell colSpan={2} className="text-center text-xs text-muted-foreground">No payouts.</TableCell></TableRow>}</TableBody></Table></div></div>
               <div className="space-y-2"><h3 className="font-semibold text-sm">Transport Advances ({transporterStatement.advances.length})</h3><div className="max-h-44 overflow-auto rounded-md border"><Table><TableHeader><TableRow><TableHead>Date / Advance</TableHead><TableHead className="text-right">Available</TableHead></TableRow></TableHeader><TableBody>{transporterStatement.advances.map(a=><TableRow key={a.uid}><TableCell className="text-xs">{formatDateIN(a.advanceDate)}<div className="font-mono">{a.advanceNumber}</div></TableCell><TableCell className="text-right font-mono text-xs">{formatINR(a.availableBalance)}</TableCell></TableRow>)}{transporterStatement.advances.length===0 && <TableRow><TableCell colSpan={2} className="text-center text-xs text-muted-foreground">No advances.</TableCell></TableRow>}</TableBody></Table></div></div>
