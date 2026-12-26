@@ -97,12 +97,16 @@ export async function finalizeCloudAdjustmentNote(current:CloudAdjustmentNote):P
 }
 export async function cancelCloudAdjustmentNote(current:CloudAdjustmentNote,reason:string):Promise<SalesInvoice>{
  if(reason.trim().length<5)throw new Error("Provide a cancellation reason (minimum 5 characters).");
+ if(current.record.status==="cancelled")throw new Error("Adjustment note is already cancelled.");
  const old=current.record,now=new Date().toISOString(),updated:SalesInvoice={...old,status:"cancelled",isImmutable:true,balanceDue:0,cancelledAt:now,cancellationReason:reason.trim(),updatedAt:now};
  const type=old.documentKind as "credit_note"|"debit_note",hist=history(type,old.financialYear,old.invoiceNumber,0,old.uid,"cancelled","Cancelled: "+reason.trim()+"; number preserved."),ev=audit(updated,"cancel","Cancelled "+old.invoiceNumber+": "+reason.trim()+".");
  await applyCloudBatch([{action:"update",table:"salesInvoices",uid:old.uid,record:{...updated},expectedRevision:current.revision},{action:"create",table:"documentSequenceHistory",uid:hist.uid,record:{...hist},expectedRevision:0},{action:"create",table:"auditLogs",uid:ev.uid,record:{...ev},expectedRevision:0}]);return updated;
 }
 export async function deleteCloudAdjustmentDraft(current:CloudAdjustmentNote):Promise<void>{
  const old=current.record;if(old.status!=="draft"||old.isImmutable)throw new Error("Only unfinalized draft notes can be deleted.");
+ const [relations]=await Promise.all([listAllCloudRecords<DocumentRelation>("documentRelations")]);
  const ev=audit(old,"delete","Deleted draft "+old.invoiceNumber+".");
- await applyCloudBatch([{action:"delete",table:"salesInvoices",uid:old.uid,expectedRevision:current.revision},{action:"create",table:"auditLogs",uid:ev.uid,record:{...ev},expectedRevision:0}]);
+ const operations:CloudBatchOperation[]=[{action:"delete",table:"salesInvoices",uid:old.uid,expectedRevision:current.revision},{action:"create",table:"auditLogs",uid:ev.uid,record:{...ev},expectedRevision:0}];
+ for(const row of relations.filter(x=>x.record.targetUid===old.uid))operations.push({action:"delete",table:"documentRelations",uid:row.uid,expectedRevision:row.revision});
+ await applyCloudBatch(operations);
 }
