@@ -53,7 +53,7 @@ export const onRequestPut: PagesFunction<Env> = async ({ request, env, params })
         "UPDATE business_records SET payload_json = ?, revision = revision + 1, updated_at = ? WHERE table_name = ? AND record_uid = ? AND revision = ?"
       ).bind(payload, now, table, uid, body.expectedRevision);
   const audit = env.DB.prepare(
-    "INSERT INTO cloud_audit_log(id,actor_user_id,action,table_name,record_uid,details_json,created_at) SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM business_records WHERE table_name = ? AND record_uid = ? AND revision = ?)"
+    "INSERT INTO cloud_audit_log(id,actor_user_id,action,table_name,record_uid,details_json,created_at) SELECT ?,?,?,?,?,?,? WHERE changes() = 1"
   ).bind(crypto.randomUUID(), user.id, body.expectedRevision === 0 ? "record_created" : "record_updated",
     table, uid, JSON.stringify({ revision: body.expectedRevision + 1 }), now, table, uid, body.expectedRevision + 1);
   const results = await env.DB.batch([write, audit]);
