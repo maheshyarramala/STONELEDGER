@@ -13,9 +13,7 @@ import type {
 import { Button } from '@/src/components/ui/button';
 import { listAllCloudRecords } from '@/src/lib/cloudData';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/src/components/ui/tabs';
-import { SalesDocumentPanel } from './SalesDocumentPanel';
 import { PurchaseInvoicesPanel } from './PurchaseInvoicesPanel';
-import { AdjustmentNotesPanel } from './AdjustmentNotesPanel';
 
 interface InvoicesViewProps {
   settings: AppSettings;
@@ -123,27 +121,17 @@ export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
         </TabsList>
 
         <TabsContent value="tax">
-          <SalesDocumentPanel
-            mode="tax_invoice"
-            settings={settings}
-            businessProfile={businessProfile}
-            customers={customers ?? []}
-            suppliers={suppliers ?? []}
-            products={products ?? []}
-            salesOrders={salesOrders ?? []}
-          />
+          <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+            <strong>Tax Invoices are temporarily unavailable during cloud migration.</strong>
+            <p className="mt-1">This workflow still uses the legacy local invoice engine. It will be reopened after cloud finalization, immutable snapshots, numbering, invoice-to-order allocation and audit history are migrated and verified.</p>
+          </div>
         </TabsContent>
 
         <TabsContent value="proforma">
-          <SalesDocumentPanel
-            mode="proforma_invoice"
-            settings={settings}
-            businessProfile={businessProfile}
-            customers={customers ?? []}
-            suppliers={suppliers ?? []}
-            products={products ?? []}
-            salesOrders={salesOrders ?? []}
-          />
+          <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+            <strong>Proforma Invoices are temporarily unavailable during cloud migration.</strong>
+            <p className="mt-1">The cloud workflow for draft numbering, issue, conversion to tax invoice and document relationships is not yet complete.</p>
+          </div>
         </TabsContent>
 
         <TabsContent value="purchase">
@@ -157,11 +145,10 @@ export function InvoicesView({ settings, onNavigate }: InvoicesViewProps) {
         </TabsContent>
 
         <TabsContent value="notes">
-          <AdjustmentNotesPanel
-            settings={settings}
-            businessProfile={businessProfile}
-            products={products ?? []}
-          />
+          <div className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950">
+            <strong>Credit / Debit Notes are temporarily unavailable during cloud migration.</strong>
+            <p className="mt-1">Original-invoice adjustment limits, immutable snapshots, sequence allocation and linked document history must be cloud-backed before this workflow is enabled.</p>
+          </div>
         </TabsContent>
       </Tabs>
     </div>
