@@ -82,16 +82,22 @@ export async function saveCloudAdjustmentNoteDraft(input:SaveCloudAdjustmentNote
 export async function finalizeCloudAdjustmentNote(current:CloudAdjustmentNote):Promise<SalesInvoice>{
  const old=current.record;if((old.documentKind!=="credit_note"&&old.documentKind!=="debit_note")||old.status!=="draft"||old.isImmutable)throw new Error("Only editable draft adjustment notes can be finalized.");
  if(!old.originalInvoiceUid)throw new Error("Original invoice reference is missing.");
- const rows=await listAllCloudRecords<SalesInvoice>("salesInvoices"),original=rows.find(x=>x.record.uid===old.originalInvoiceUid)?.record;
+ const rows=await listAllCloudRecords<SalesInvoice>("salesInvoices"),originalRow=rows.find(x=>x.record.uid===old.originalInvoiceUid),original=originalRow?.record;
  if(!original||original.documentKind!=="tax_invoice"||original.status==="cancelled")throw new Error("Referenced original Tax Invoice is missing or cancelled.");
  const missing=old.items.filter(x=>x.gstRateConfigured===false);if(missing.length)throw new Error("Cannot finalize note: GST rate missing on "+missing.map(x=>x.productName).join(", ")+".");
  if(old.documentKind==="credit_note"){const totals=await getCloudOriginalInvoiceAdjustedTotals(original.uid,old.uid);if(roundCurrency(totals.creditTotal+old.totalAmount)-original.totalAmount>1)throw new Error("Credit note exceeds the remaining original invoice value.");}
  const type=old.documentKind,fy=getFinancialYear(old.invoiceDate),sequences=await listAllCloudRecords<DocumentSequence>("documentSequences"),alloc=await allocate(type,fy,old.uid,sequences as CloudSequence[]),now=new Date().toISOString();
+ const totals=await getCloudOriginalInvoiceAdjustedTotals(original.uid,old.uid);
+ const creditTotal=roundCurrency(totals.creditTotal+(type==="credit_note"?old.totalAmount:0));
+ const debitTotal=roundCurrency(totals.debitTotal+(type==="debit_note"?old.totalAmount:0));
+ const adjustedTotal=roundCurrency(Math.max(0,original.totalAmount+debitTotal-creditTotal));
+ const received=roundCurrency(original.receivedAmount??0),balanceDue=roundCurrency(Math.max(0,adjustedTotal-received));
+ const originalUpdated:SalesInvoice={...original,balanceDue,status:balanceDue<=.01&&adjustedTotal>0?"paid":received>.01?"partially_paid":"finalized",updatedAt:now};
  const finalized:SalesInvoice={...old,invoiceNumber:alloc.number,financialYear:fy,updatedAt:now,finalizedAt:now,isImmutable:true,status:"finalized"};
  const snap:DocumentSnapshotRecord={uid:uid("snap"),documentType:type,documentUid:finalized.uid,documentNumber:finalized.invoiceNumber,financialYear:fy,snapshotVersion:1,businessSnapshot:finalized.businessSnapshot,partySnapshot:clone(finalized.billToSnapshot),shipToSnapshot:clone(finalized.shipToSnapshot),documentPayloadJson:JSON.stringify(finalized),sealedAt:now};finalized.businessSnapshotId=snap.uid;
  const hist=history(type,fy,finalized.invoiceNumber,alloc.value,finalized.uid,"finalized","Finalized against original invoice "+original.invoiceNumber+"; original remains unchanged.");
  const ev=audit(finalized,"finalize","Finalized "+type+" "+finalized.invoiceNumber+" against "+original.invoiceNumber+".");
- const relations=await listAllCloudRecords<DocumentRelation>("documentRelations"),ops:CloudBatchOperation[]=[{action:"update",table:"salesInvoices",uid:finalized.uid,record:{...finalized},expectedRevision:current.revision},alloc.operation,{action:"create",table:"documentSnapshots",uid:snap.uid,record:{...snap},expectedRevision:0},{action:"create",table:"documentSequenceHistory",uid:hist.uid,record:{...hist},expectedRevision:0},{action:"create",table:"auditLogs",uid:ev.uid,record:{...ev},expectedRevision:0}];
+ const relations=await listAllCloudRecords<DocumentRelation>("documentRelations"),ops:CloudBatchOperation[]=[{action:"update",table:"salesInvoices",uid:finalized.uid,record:{...finalized},expectedRevision:current.revision},{action:"update",table:"salesInvoices",uid:originalRow!.uid,record:{...originalUpdated},expectedRevision:originalRow!.revision},alloc.operation,{action:"create",table:"documentSnapshots",uid:snap.uid,record:{...snap},expectedRevision:0},{action:"create",table:"documentSequenceHistory",uid:hist.uid,record:{...hist},expectedRevision:0},{action:"create",table:"auditLogs",uid:ev.uid,record:{...ev},expectedRevision:0}];
  for(const row of relations.filter(x=>x.record.targetUid===finalized.uid))ops.push({action:"update",table:"documentRelations",uid:row.uid,record:{...row.record,targetNumber:finalized.invoiceNumber},expectedRevision:row.revision});
  await applyCloudBatch(ops);return finalized;
 }
@@ -100,7 +106,19 @@ export async function cancelCloudAdjustmentNote(current:CloudAdjustmentNote,reas
  if(current.record.status==="cancelled")throw new Error("Adjustment note is already cancelled.");
  const old=current.record,now=new Date().toISOString(),updated:SalesInvoice={...old,status:"cancelled",isImmutable:true,balanceDue:0,cancelledAt:now,cancellationReason:reason.trim(),updatedAt:now};
  const type=old.documentKind as "credit_note"|"debit_note",hist=history(type,old.financialYear,old.invoiceNumber,0,old.uid,"cancelled","Cancelled: "+reason.trim()+"; number preserved."),ev=audit(updated,"cancel","Cancelled "+old.invoiceNumber+": "+reason.trim()+".");
- await applyCloudBatch([{action:"update",table:"salesInvoices",uid:old.uid,record:{...updated},expectedRevision:current.revision},{action:"create",table:"documentSequenceHistory",uid:hist.uid,record:{...hist},expectedRevision:0},{action:"create",table:"auditLogs",uid:ev.uid,record:{...ev},expectedRevision:0}]);return updated;
+ const ops:CloudBatchOperation[]=[{action:"update",table:"salesInvoices",uid:old.uid,record:{...updated},expectedRevision:current.revision},{action:"create",table:"documentSequenceHistory",uid:hist.uid,record:{...hist},expectedRevision:0},{action:"create",table:"auditLogs",uid:ev.uid,record:{...ev},expectedRevision:0}];
+ if(old.status!=="draft"&&old.originalInvoiceUid){
+  const [invoices]=await Promise.all([listAllCloudRecords<SalesInvoice>("salesInvoices")]);
+  const originalRow=invoices.find(x=>x.uid===old.originalInvoiceUid);
+  if(originalRow){
+   const totals=await getCloudOriginalInvoiceAdjustedTotals(originalRow.uid,old.uid);
+   const adjustedTotal=roundCurrency(Math.max(0,originalRow.record.totalAmount+totals.debitTotal-totals.creditTotal));
+   const received=roundCurrency(originalRow.record.receivedAmount??0),balanceDue=roundCurrency(Math.max(0,adjustedTotal-received));
+   const originalUpdated:SalesInvoice={...originalRow.record,balanceDue,status:balanceDue<=.01&&adjustedTotal>0?"paid":received>.01?"partially_paid":"finalized",updatedAt:now};
+   ops.push({action:"update",table:"salesInvoices",uid:originalRow.uid,record:{...originalUpdated},expectedRevision:originalRow.revision});
+  }
+ }
+ await applyCloudBatch(ops);return updated;
 }
 export async function deleteCloudAdjustmentDraft(current:CloudAdjustmentNote):Promise<void>{
  const old=current.record;if(old.status!=="draft"||old.isImmutable)throw new Error("Only unfinalized draft notes can be deleted.");
