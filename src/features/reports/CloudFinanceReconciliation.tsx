@@ -15,6 +15,7 @@ import type {
 } from '@/src/db/types';
 import { listAllCloudRecords } from '@/src/lib/cloudData';
 import { buildCustomerLedger, buildSupplierLedger, AGEING_BUCKET_LABELS } from '@/src/lib/finance';
+import { reconcileCloudInvoices } from '@/src/lib/cloudInvoiceReconciliation';
 import { generatePartyLedgerPdf } from '@/src/lib/pdf/financePdf';
 import { downloadCsv } from '@/src/lib/finance/csv';
 import { formatDateIN, formatINR, getTodayISO } from '@/src/lib/format';
@@ -132,6 +133,16 @@ export function CloudFinanceReconciliation() {
     }));
   }, [workspace, asOfDate, financialYear, dateFrom, dateTo]);
 
+  const reconciliationIssues = React.useMemo(() => workspace ? reconcileCloudInvoices({
+    salesInvoices: workspace.salesInvoices,
+    purchaseInvoices: workspace.purchaseInvoices,
+    payments: workspace.payments,
+    advanceAllocations: workspace.advanceAllocations,
+    advances: workspace.advances,
+  }) : [], [workspace]);
+  const reconciliationErrors = reconciliationIssues.filter((issue) => issue.severity === 'error').length;
+  const reconciliationWarnings = reconciliationIssues.filter((issue) => issue.severity === 'warning').length;
+
   const ledgers = mode === 'customer' ? customerLedgers : supplierLedgers;
   const selectedLedger = ledgers.find((x) => x.partyUid === selectedUid) ?? null;
   React.useEffect(() => {
@@ -196,6 +207,33 @@ export function CloudFinanceReconciliation() {
         <CardHeader className="pb-2"><CardTitle className="text-sm">Invoice ageing · as of selected date</CardTitle></CardHeader>
         <CardContent className="grid grid-cols-2 gap-2 sm:grid-cols-5">
           {BUCKETS.map((key) => <div key={key} className="rounded-md border p-3"><p className="text-xs text-muted-foreground">{AGEING_BUCKET_LABELS[key]}</p><p className="mt-1 font-mono text-sm font-semibold">{formatINR(ageingTotals[key])}</p></div>)}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="pb-2">
+          <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-sm">
+            <span>Invoice &amp; payment integrity checks</span>
+            <span className="text-xs font-normal text-muted-foreground">{reconciliationErrors} errors · {reconciliationWarnings} warnings</span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {reconciliationIssues.length === 0 ? (
+            <p className="rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">No allocation or invoice-balance mismatches found in the currently cloud-backed records.</p>
+          ) : (
+            <div className="max-h-72 space-y-2 overflow-y-auto">
+              {reconciliationIssues.map((issue) => (
+                <div key={issue.id} className="flex flex-col gap-1 rounded-md border p-3 text-xs sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0">
+                    <p className="font-medium">{issue.documentNumber} · {issue.severity === 'error' ? 'Error' : 'Review'}</p>
+                    <p className="text-muted-foreground">{issue.message}</p>
+                  </div>
+                  {issue.amount !== undefined && <span className="shrink-0 font-mono font-semibold">{formatINR(issue.amount)}</span>}
+                </div>
+              ))}
+            </div>
+          )}
+          <p className="text-xs text-muted-foreground">Checks compare posted payment allocations and active advance adjustments with finalized invoice paid totals. Drafts, cancelled documents, and reversed transactions are excluded. This is a diagnostic report; it does not alter accounting records.</p>
         </CardContent>
       </Card>
 
