@@ -197,6 +197,7 @@ export interface RecordCloudTripDeliveryInput {
   overrideAuthorized?: boolean;
   overrideReason?: string;
   notes?: string;
+  idempotencyKey: string;
 }
 
 /**
@@ -211,6 +212,7 @@ export async function recordCloudTripDelivery(
   const trip = current.record;
   if (trip.status === "cancelled") throw new Error("Cannot record delivery for a cancelled trip.");
   if (!input.eventDate) throw new Error("Enter the delivery date.");
+  if (!input.idempotencyKey || input.idempotencyKey.trim().length < 8 || input.idempotencyKey.length > 128) throw new Error("A valid delivery submission key is required.");
   const delivered = roundWeight(input.deliveredQuantity);
   const short = roundWeight(input.shortQuantity ?? 0);
   const excess = roundWeight(input.excessQuantity ?? 0);
@@ -228,7 +230,7 @@ export async function recordCloudTripDelivery(
   ]);
   const operations: CloudBatchOperation[] = [];
   const now = new Date().toISOString();
-  const baseKey = trip.idempotencyKey || ("trip_delivery_" + trip.uid);
+  const baseKey = input.idempotencyKey.trim();
   const linked: Array<{ type: "purchase" | "sales"; uid: string }> = [];
   if (trip.salesOrderUid) linked.push({ type: "sales", uid: trip.salesOrderUid });
   if (trip.purchaseOrderUid) linked.push({ type: "purchase", uid: trip.purchaseOrderUid });
