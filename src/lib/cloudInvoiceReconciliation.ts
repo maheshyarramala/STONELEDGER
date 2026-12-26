@@ -193,7 +193,7 @@ export function reconcileCloudInvoices(input: {
     }
   }
 
-  if (input.paymentAllocations) {
+  if (input.paymentAllocations || input.expenses || input.lorryHires) {
     const paymentByUid = new Map(input.payments.map((payment) => [payment.uid, payment]));
     const expenseByUid = new Map((input.expenses ?? []).map((expense) => [expense.uid, expense]));
     const hireByUid = new Map((input.lorryHires ?? []).map((hire) => [hire.uid, hire]));
