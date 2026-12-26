@@ -163,6 +163,28 @@ export function reconcileCloudTransporterSettlements(input: { lorryHires: LorryH
    issues.push({id:"transporter-advance-amount:"+a.uid,severity:"error",documentType:"advance",documentUid:a.uid,documentNumber:a.advanceNumber,amount:money(a.allocatedAmount),message:"Active advance allocation must have a finite positive amount."});
   }
  }
+ const duplicateGroups = <T extends { uid:string; targetUid:string; allocatedAmount:number }>(rows:T[], sourceUid:(row:T)=>string, kind:string, documentType:"payment"|"advance", number:(row:T)=>string) => {
+  const groups = new Map<string,T[]>();
+  for (const row of rows) {
+   const key=sourceUid(row)+"::"+row.targetUid;
+   groups.set(key,[...(groups.get(key)??[]),row]);
+  }
+  for (const group of groups.values()) {
+   if(group.length<2) continue;
+   const first=group[0];
+   issues.push({id:"transporter-duplicate-allocation:"+kind+":"+sourceUid(first)+":"+first.targetUid,severity:"error",documentType,documentUid:first.uid,documentNumber:number(first),amount:money(group.reduce((sum,row)=>sum+Number(row.allocatedAmount||0),0)),message:"Multiple active "+kind+" allocations link the same settlement source to the same Lorry Hire voucher."});
+  }
+ };
+ duplicateGroups(payouts,row=>row.paymentUid,"payout","payment",row=>row.paymentRefNumber);
+ duplicateGroups(adjustments,row=>row.advanceUid,"advance","advance",row=>row.advanceNumber);
+
+ for (const payment of input.payments.filter(x=>x.partyType==="transporter"&&x.paymentType==="transporter_payment"&&activePayment(x))) {
+  const linked=input.paymentAllocations.filter(x=>x.paymentUid===payment.uid&&x.status==="active");
+  const allocated=money(linked.reduce((sum,row)=>sum+Number(row.allocatedAmount||0),0));
+  const amount=money(payment.amount);
+  if(allocated>amount+.01) issues.push({id:"transporter-payment-overallocated:"+payment.uid,severity:"error",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,amount:money(allocated-amount),message:"Active voucher allocations exceed the transporter payment amount."});
+  if(allocated<amount-.01) issues.push({id:"transporter-payment-underallocated:"+payment.uid,severity:"error",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,amount:money(amount-allocated),message:"Transporter payment is not fully allocated to Lorry Hire vouchers."});
+ }
  for (const a of payouts) {
   const p=payments.get(a.paymentUid)!; const h=input.lorryHires.find(x=>x.uid===a.targetUid);
   if(!h||h.status!=="confirmed"){issues.push({id:"transporter-payout-target:"+a.uid,severity:"error",documentType:"payment",documentUid:a.uid,documentNumber:a.paymentRefNumber,amount:money(a.allocatedAmount),message:"Active transporter payout points to a missing or non-confirmed Lorry Hire voucher."});continue;}
