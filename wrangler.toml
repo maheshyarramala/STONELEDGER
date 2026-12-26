@@ -5,5 +5,5 @@ pages_build_output_dir = "./dist"
 [[d1_databases]]
 binding = "DB"
 database_name = "stoneledger-db"
-database_id = "REPLACE_WITH_CLOUDFLARE_D1_DATABASE_ID"
+database_id = "06c86b8e-6394-4c5c-89a0-6fb66ffd82ee"
 migrations_dir = "migrations"
