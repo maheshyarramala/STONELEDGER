@@ -1,7 +1,7 @@
 import type { AdvanceAllocationRecord, AdvanceRecord, AuditLogEntry, BusinessProfile, BusinessSnapshot, Customer, DocumentSequence, DocumentSequenceHistoryEntry, DocumentSequenceType, ExpenseRecord, LorryHireRecord, OpeningBalanceRecord, PaymentAllocationEntry, PaymentAllocationRecord, PaymentEventRecord, PaymentMode, PaymentPartyType, PaymentRecord, PaymentRecordType, PurchaseInvoice, ReceiptRecord, SalesInvoice, Supplier, Transporter } from "../db/types";
 import { amountToWordsINR } from "../lib/gst/amountInWords";
 import { formatDocumentNumber, getFinancialYear, roundCurrency } from "./format";
-import { validatePaymentAllocation, isFinalizedPurchaseInvoice, isFinalizedSalesInvoice, isSupplierExpenseEligibleForPayment, getExpenseOutstanding, isLorryHireEligibleForTransporterPayment, getLorryHireOutstanding, getSalesInvoiceAdjustedTotal, getSalesInvoiceAdjustedOutstanding, applyLorryHireAdvance, reverseLorryHireAdvance } from "./finance";
+import { validatePaymentAllocation, isFinalizedPurchaseInvoice, isFinalizedSalesInvoice, isSupplierExpenseEligibleForPayment, getExpenseOutstanding, isLorryHireEligibleForTransporterPayment, getLorryHireOutstanding, getSalesInvoiceAdjustedTotal, getSalesInvoiceAdjustedOutstanding, applyLorryHireAdvance, reverseLorryHireAdvance, applyLorryHirePayment, reverseLorryHirePayment } from "./finance";
 import { applyCloudBatch, listAllCloudRecords, getCloudRecord, type CloudBatchOperation, type CloudRecord } from "./cloudData";
 
 type Seq = DocumentSequence & { uid: string };
@@ -69,8 +69,8 @@ function targetUpdate(type:TargetType,row:CloudRecord<Target>,amount:number,now:
   return {...r,...(type==="sales_invoice"?{receivedAmount:paid}:{paidAmount:paid}),balanceDue:balance,status,updatedAt:now};
  }
  if(type==="lorry_hire"){
-  const total=roundCurrency(r.grandTotalPayable??r.totalPayableBeforeTax),balance=roundCurrency(Math.max(0,(r.balancePayable??total)-amount));
-  return {...r,balancePayable:balance,paymentStatus:balance<=.01&&total>0?"paid":balance<total-.01?"partial":"unpaid",updatedAt:now};
+  const updated=amount>0?applyLorryHirePayment(r as LorryHireRecord,amount):reverseLorryHirePayment(r as LorryHireRecord,Math.abs(amount));
+  return {...updated,updatedAt:now};
  }
  const paid=roundCurrency(Math.max(0,(r.paidAmount??0)+amount)),balance=roundCurrency(Math.max(0,r.amount-paid));
  return {...r,paidAmount:paid,balanceDue:balance,paymentStatus:balance<=.01&&r.amount>0?"paid":paid>.01?"partial":"unpaid",updatedAt:now};
