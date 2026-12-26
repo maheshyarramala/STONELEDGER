@@ -1,4 +1,4 @@
-import type { AdvanceAllocationRecord, AdvanceRecord, LorryHireRecord, PaymentAllocationRecord, PaymentRecord, PurchaseInvoice, SalesInvoice } from "../db/types";
+import type { AdvanceAllocationRecord, AdvanceRecord, LorryHireRecord, PaymentAllocationRecord, PaymentEventRecord, PaymentRecord, PurchaseInvoice, SalesInvoice } from "../db/types";
 
 export type InvoiceReconciliationIssue = {
   id: string;
@@ -134,7 +134,7 @@ export function reconcileCloudInvoices(input: {
 }
 
 export type TransporterSettlementIssue = { id: string; severity: "error" | "warning"; documentType: "lorry_hire" | "advance" | "payment"; documentUid: string; documentNumber: string; message: string; amount?: number; };
-export function reconcileCloudTransporterSettlements(input: { lorryHires: LorryHireRecord[]; payments: PaymentRecord[]; paymentAllocations: PaymentAllocationRecord[]; advances: AdvanceRecord[]; advanceAllocations: AdvanceAllocationRecord[]; }): TransporterSettlementIssue[] {
+export function reconcileCloudTransporterSettlements(input: { lorryHires: LorryHireRecord[]; payments: PaymentRecord[]; paymentAllocations: PaymentAllocationRecord[]; advances: AdvanceRecord[]; advanceAllocations: AdvanceAllocationRecord[]; paymentEvents?: PaymentEventRecord[]; }): TransporterSettlementIssue[] {
  const issues: TransporterSettlementIssue[] = [];
  const payments = new Map(input.payments.map(x => [x.uid,x]));
  const advances = new Map(input.advances.map(x => [x.uid,x]));
@@ -177,6 +177,49 @@ export function reconcileCloudTransporterSettlements(input: { lorryHires: LorryH
  };
  duplicateGroups(payouts,row=>row.paymentUid,"payout","payment",row=>row.paymentRefNumber);
  duplicateGroups(adjustments,row=>row.advanceUid,"advance","advance",row=>row.advanceNumber);
+
+ const transporterPayments = input.payments.filter(x=>x.partyType==="transporter"&&x.paymentType==="transporter_payment");
+ const eventsByPayment = new Map<string,PaymentEventRecord[]>();
+ for(const event of input.paymentEvents??[]) eventsByPayment.set(event.paymentUid,[...(eventsByPayment.get(event.paymentUid)??[]),event]);
+ const externalReference = (payment:PaymentRecord) => {
+  if(payment.mode==="cheque") return String(payment.chequeNumber??payment.bankOrUpiRef??"").trim();
+  if(payment.mode==="upi") return String(payment.upiRef??payment.bankOrUpiRef??"").trim();
+  if(payment.mode==="bank_transfer") return String(payment.bankOrUpiRef??"").trim();
+  if(payment.mode==="other") return String(payment.bankOrUpiRef??payment.upiRef??"").trim();
+  return "";
+ };
+ const referenceGroups = new Map<string,PaymentRecord[]>();
+ for(const payment of transporterPayments.filter(activePayment)){
+  if(payment.mode!=="cash"&&!externalReference(payment)){
+   issues.push({id:"transporter-payment-reference-missing:"+payment.uid,severity:"warning",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,amount:money(payment.amount),message:"Non-cash transporter payment is missing its bank, UPI or cheque reference."});
+  }
+  const reference=externalReference(payment);
+  if(reference){
+   const key=payment.mode+":"+reference.toLowerCase().replace(/\\s+/g,"");
+   referenceGroups.set(key,[...(referenceGroups.get(key)??[]),payment]);
+  }
+  const events=eventsByPayment.get(payment.uid)??[];
+  if(events.length===0){
+   issues.push({id:"transporter-payment-events-missing:"+payment.uid,severity:"warning",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,amount:money(payment.amount),message:"No payment event history is available for this transporter payment; it may be a legacy record."});
+  } else {
+   if(!events.some(x=>x.eventType==="created")) issues.push({id:"transporter-payment-created-event-missing:"+payment.uid,severity:"warning",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,message:"Payment event history has no creation event."});
+   for(const event of events){
+    if(event.paymentRefNumber!==payment.referenceNumber) issues.push({id:"transporter-payment-event-reference:"+event.uid,severity:"error",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,message:"Payment event reference number does not match its parent payment."});
+    if(event.eventType==="created"&&event.amount!==undefined&&Math.abs(money(event.amount)-money(payment.amount))>.01) issues.push({id:"transporter-payment-created-event-amount:"+event.uid,severity:"error",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,amount:money(Math.abs(event.amount-payment.amount)),message:"Payment creation event amount does not match the recorded payment amount."});
+    if(event.eventType==="reversed"||event.eventType==="cancelled") issues.push({id:"transporter-payment-active-terminal-event:"+event.uid,severity:"error",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,message:"Active transporter payment has a reversal or cancellation event in its history."});
+   }
+  }
+ }
+ for(const group of referenceGroups.values()){
+  if(group.length<2) continue;
+  const first=group[0];
+  issues.push({id:"transporter-payment-reference-duplicate:"+first.mode+":"+externalReference(first).toLowerCase().replace(/\\s+/g,""),severity:"warning",documentType:"payment",documentUid:first.uid,documentNumber:first.referenceNumber,amount:money(group.reduce((sum,p)=>sum+p.amount,0)),message:"The same external bank, UPI or cheque reference is recorded on multiple active transporter payments."});
+ }
+ for(const payment of transporterPayments.filter(x=>!activePayment(x))){
+  const events=eventsByPayment.get(payment.uid)??[];
+  const terminal=events.some(x=>x.eventType==="reversed"||x.eventType==="cancelled");
+  if(!terminal) issues.push({id:"transporter-payment-terminal-event-missing:"+payment.uid,severity:"warning",documentType:"payment",documentUid:payment.uid,documentNumber:payment.referenceNumber,message:"Reversed or cancelled transporter payment has no matching terminal event in its history."});
+ }
 
  for (const payment of input.payments.filter(x=>x.partyType==="transporter"&&x.paymentType==="transporter_payment"&&activePayment(x))) {
   const linked=input.paymentAllocations.filter(x=>x.paymentUid===payment.uid&&x.status==="active");
