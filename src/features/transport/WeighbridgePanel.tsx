@@ -1,11 +1,10 @@
 import React from 'react';
-import { useLiveQuery } from 'dexie-react-hooks';
 import { toast } from 'sonner';
-import { FileText, Plus, Scale } from 'lucide-react';
-import { db } from '@/src/db/database';
-import { getActiveBusinessProfile } from '@/src/db/masters';
-import { saveWeighment } from '@/src/db/transport';
-import type { Weighment, WeighmentType } from '@/src/db/types';
+import { FileText, Plus, RefreshCw, Scale } from 'lucide-react';
+import type { BusinessProfile, Trip, Weighment, WeighmentType } from '@/src/db/types';
+import { listAllCloudRecords } from '@/src/lib/cloudData';
+import { loadCloudTrips } from '@/src/lib/cloudTrips';
+import { loadCloudWeighments, saveCloudWeighment, type CloudWeighment } from '@/src/lib/cloudWeighments';
 import { formatDateIN, getTodayISO } from '@/src/lib/format';
 import { calculateWeighbridgeNet } from '@/src/lib/transport';
 import { generateWeighbridgeSlipPdf } from '@/src/lib/pdf/transportPdf';
@@ -60,8 +59,25 @@ export function WeighbridgePanel() {
   const [officialDelv, setOfficialDelv] = React.useState(false);
   const [notes, setNotes] = React.useState('');
 
-  const weighments = useLiveQuery(() => db.weighments.toArray(), []) ?? [];
-  const trips = useLiveQuery(() => db.trips.toArray(), []) ?? [];
+  const [weighmentRows, setWeighmentRows] = React.useState<CloudWeighment[]>([]);
+  const [trips, setTrips] = React.useState<Trip[]>([]);
+  const [loading, setLoading] = React.useState(true);
+  const [refreshing, setRefreshing] = React.useState(false);
+  const refresh = React.useCallback(async (quiet = false) => {
+    if (quiet) setRefreshing(true); else setLoading(true);
+    try {
+      const [weighmentData, tripData] = await Promise.all([loadCloudWeighments(), loadCloudTrips()]);
+      setWeighmentRows(weighmentData); setTrips(tripData.map((row) => row.record));
+    } catch (error) { toast.error(error instanceof Error ? error.message : 'Unable to load cloud weighbridge records.'); }
+    finally { setLoading(false); setRefreshing(false); }
+  }, []);
+  React.useEffect(() => { void refresh(); }, [refresh]);
+  React.useEffect(() => {
+    const onFocus = () => { if (document.visibilityState === 'visible') void refresh(true); };
+    window.addEventListener('focus', onFocus); document.addEventListener('visibilitychange', onFocus);
+    return () => { window.removeEventListener('focus', onFocus); document.removeEventListener('visibilitychange', onFocus); };
+  }, [refresh]);
+  const weighments = React.useMemo(() => weighmentRows.map((row) => row.record), [weighmentRows]);
 
   const liveCalc = calculateWeighbridgeNet({
     grossWeight: Number(gross) || 0,
@@ -106,7 +122,7 @@ export function WeighbridgePanel() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await saveWeighment({
+      await saveCloudWeighment({
         slipNumber,
         weighmentDate,
         weighmentTime,
@@ -127,8 +143,9 @@ export function WeighbridgePanel() {
         markAsOfficialDelivery: officialDelv,
         notes,
       });
-      toast.success('Weighbridge slip saved.');
+      toast.success('Weighbridge slip saved to cloud.');
       setModalOpen(false);
+      await refresh(true);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save weighment.');
     }
@@ -136,7 +153,9 @@ export function WeighbridgePanel() {
 
   const openPdf = async (w: Weighment) => {
     try {
-      const biz = await getActiveBusinessProfile(db);
+      const profiles = await listAllCloudRecords<BusinessProfile>('businessProfiles');
+      const biz = profiles.map((row) => row.record).find((profile) => profile.isActive);
+      if (!biz) throw new Error('No active business profile is available in the cloud.');
       const bytes = await generateWeighbridgeSlipPdf(w, biz);
       setPreviewTitle(`Weighbridge Slip — ${w.slipNumber}`);
       setPreviewFile(`WB_${w.slipNumber.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
@@ -156,16 +175,19 @@ export function WeighbridgePanel() {
             Weighbridge Slips ({weighments.length})
           </CardTitle>
           <CardDescription>
-            Decimal-safe Net = Gross − Tare. Multiple slips preserved per trip with official flag support.
+            Cloud-backed weighbridge records. Decimal-safe Net = Gross − Tare, with official trip loading/delivery markers.
           </CardDescription>
         </div>
-        <Button type="button" onClick={openCreate}>
+        <div className="flex gap-2">
+          <Button type="button" variant="outline" size="sm" onClick={() => void refresh(true)} disabled={refreshing} title="Refresh cloud records"><RefreshCw className="h-4 w-4" /></Button>
+          <Button type="button" onClick={openCreate}>
           <Plus className="h-4 w-4" />
           Record Weighment
-        </Button>
+          </Button>
+        </div>
       </CardHeader>
       <CardContent className="px-0 pb-0">
-        <Table>
+        {loading ? <div className="border-t border-border px-4 py-10 text-center text-sm text-muted-foreground">Loading cloud weighbridge records…</div> : <Table>
           <TableHeader>
             <TableRow>
               <TableHead className="pl-5">Slip No</TableHead>
@@ -234,7 +256,7 @@ export function WeighbridgePanel() {
                 ))
             )}
           </TableBody>
-        </Table>
+        </Table>}
       </CardContent>
 
       <Dialog open={modalOpen} onOpenChange={setModalOpen}>
