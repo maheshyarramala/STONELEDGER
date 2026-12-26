@@ -979,7 +979,7 @@ export interface EwayBillRecord extends BaseRecord {
   transDocNumber: string;
   transDocDate: string;
   partBHistory?: EwbVehicleHistoryEntry[];
-  // Government portal response fields — populated ONLY when user imports real portal response
+  // IRN and acknowledgement references: prefilled for new drafts, editable by users, and replaced by imported portal values when available.
   portalEwbNumber?: string;
   portalEwbDate?: string;
   portalAckNumber?: string;
