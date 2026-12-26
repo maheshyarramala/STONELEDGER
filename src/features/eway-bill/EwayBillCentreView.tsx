@@ -738,10 +738,7 @@ export function EwayBillCentreView() {
                         {EWB_TRANSACTION_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
                       </SelectNative>
                     </div>
-                    <div className="space-y-1">
-                      <Label>HSN Code (Never auto-filled)</Label>
-                      <Input value={editPartA.hsnCode || ''} onChange={(e) => setEditPartA((p) => ({ ...p, hsnCode: e.target.value }))} />
-                    </div>
+                    
                     <div className="space-y-1">
                       <Label>From Trade Name</Label>
                       <Input value={editPartA.fromTradeName || ''} onChange={(e) => setEditPartA((p) => ({ ...p, fromTradeName: e.target.value }))} />
@@ -758,40 +755,10 @@ export function EwayBillCentreView() {
                       <Label>To GSTIN (or URP)</Label>
                       <Input value={editPartA.toGstin || ''} onChange={(e) => setEditPartA((p) => ({ ...p, toGstin: e.target.value.toUpperCase() }))} />
                     </div>
-                    <div className="space-y-1">
-                      <Label>Product Name</Label>
-                      <Input value={editPartA.productName || ''} onChange={(e) => setEditPartA((p) => ({ ...p, productName: e.target.value }))} />
-                    </div>
-                    <div className="space-y-1">
-                      <Label>Quantity ({editPartA.unit || 'MT'})</Label>
-                      <NumberInput
-                        min={0}
-                        blankWhenZero
-                        value={editPartA.quantity ?? 0}
-                        onValueChange={(val) => setEditPartA((p) => ({ ...p, quantity: val ?? 0 }))}
-                        className="font-mono tabular-nums"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label>Taxable Value (₹)</Label>
-                      <NumberInput
-                        min={0}
-                        blankWhenZero
-                        value={editPartA.taxableValue ?? 0}
-                        onValueChange={(val) => setEditPartA((p) => ({ ...p, taxableValue: val ?? 0 }))}
-                        className="font-mono tabular-nums"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <Label>Total Invoice Value (₹)</Label>
-                      <NumberInput
-                        min={0}
-                        blankWhenZero
-                        value={editPartA.totalInvoiceValue ?? 0}
-                        onValueChange={(val) => setEditPartA((p) => ({ ...p, totalInvoiceValue: val ?? 0 }))}
-                        className="font-mono tabular-nums"
-                      />
-                    </div>
+                    
+                    
+                    
+                    
                   </div>
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     {(['fromAddress', 'toAddress'] as const).map((side) => {
